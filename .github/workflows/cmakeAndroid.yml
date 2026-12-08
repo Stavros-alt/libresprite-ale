@@ -44,7 +44,7 @@ jobs:
         ninja
         cd ..
     - name: Setup Submodule
-      run: git clone https://github.com/LibreSprite/ls-android-deps.git android
+      run: git clone https://github.com/Stavros-alt/ls-android-deps.git android
     - name: Build Application
       run: |
         cd android
