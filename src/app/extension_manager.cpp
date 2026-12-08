@@ -363,6 +363,7 @@ void ExtensionManager::unloadAll() {
 }
 
 bool ExtensionManager::installPackage(const std::string& zipPath) {
+#if __has_include(<archive.h>)
   // peek at the manifest without extracting.
   base::FileHandle handle(base::open_file_with_exception(zipPath.c_str(), "rb"));
   Archive archive{handle.get()};
@@ -426,6 +427,10 @@ bool ExtensionManager::installPackage(const std::string& zipPath) {
       AppMenus::instance()->rebuildScriptsList();
   });
   return true;
+#else
+  (void)zipPath;
+  return false; // no libarchive here; unzip by hand instead
+#endif
 }
 
 } // namespace app
