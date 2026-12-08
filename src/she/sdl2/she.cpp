@@ -44,7 +44,8 @@
 #include <optional>
 #include <thread>
 
-#ifdef __linux__
+// android ndk also defines __linux__ but has no X11; guard the real X11 desktop only.
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <X11/Xlib.h>
 // sdl3 may emit window requests while the window is being destroyed;
 // the default Xlib handler would exit mid loop, so untrapped X errors are ignored.
@@ -1467,7 +1468,7 @@ int main(const int argc, char* argv[]) {
     std::cerr << "Critical: Could not initialize SDL2. Aborting." << std::endl;
     return -1;
   }
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
   XSetErrorHandler(ignoreXErrors);
 #endif
   if (!IMG_Init(-1)) {

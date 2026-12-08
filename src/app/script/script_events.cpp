@@ -229,8 +229,6 @@ void ScriptEvents::flush(bool force) {
   std::vector<PendingEvent> due;
   std::vector<PendingEvent> held;
   due.swap(hub.pending);
-  size_t nChange = 0; // TEMP-DIAG (lag hunt)
-  size_t nCoalesced = 0;
   // Coalescing: one run per listener per flush, since a repeat would
   // diff identical states (a whole image scan proving emptiness).
   std::unordered_set<int> synced;
@@ -240,13 +238,11 @@ void ScriptEvents::flush(bool force) {
     if (it == hub.listeners.end())
       continue; // unsubscribed (or env torn down) since queued
     if (it->kind == "change") {
-      ++nChange; // TEMP-DIAG (lag hunt): all change events seen this flush
       if (deferChange && !force) {
         held.push_back(std::move(ev));
         continue;
       }
       if (synced.count(it->id)) {
-        ++nCoalesced;
         continue;
       }
     }
@@ -274,10 +270,6 @@ void ScriptEvents::flush(bool force) {
   }
   for (auto& ev : held)
     hub.pending.push_back(std::move(ev));
-  // TEMP-DIAG (lag hunt): log unusually large deferred batches once per flush.
-  if (nChange > 30)
-    fprintf(stderr, "[mp-diag] flush: %zu change events this tick (%zu coalesced, held-backlog=%zu)\n",
-            nChange, nCoalesced, hub.pending.size());
 }
 
 } // namespace app

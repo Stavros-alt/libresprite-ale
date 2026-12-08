@@ -68,7 +68,6 @@ void CopyRect::swap()
   // lineSize() also dereferences the image.
   Image* image = this->image();
   if (!image) {
-    fprintf(stderr, "[mp-guard] CopyRect::swap SKIP\n");
     return;
   }
   int lineSize = this->lineSize();

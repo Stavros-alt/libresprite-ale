@@ -76,7 +76,6 @@ void CopyRegion::swap()
   // the image may be gone (replaced and dropped between execute
   // and undo). Skip rather than crash (same guard as ClearImage).
   if (!image) {
-      fprintf(stderr, "[mp-guard] CopyRegion::swap SKIP\n");
       return;
     }
 

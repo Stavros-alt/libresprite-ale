@@ -33,7 +33,6 @@ void SetPixel::onExecute()
 {
   // the image may be gone (see ClearImage guard).
   if (!this->image()) {
-    fprintf(stderr, "[mp-guard] SetPixel SKIP\n");
     return;
   }
   this->image()->putPixel(m_pos.x, m_pos.y, m_newColor);
@@ -43,7 +42,6 @@ void SetPixel::onExecute()
 void SetPixel::onUndo()
 {
   if (!this->image()) {
-    fprintf(stderr, "[mp-guard] SetPixel SKIP\n");
     return;
   }
   this->image()->putPixel(m_pos.x, m_pos.y, m_oldColor);
@@ -53,7 +51,6 @@ void SetPixel::onUndo()
 void SetPixel::onRedo()
 {
   if (!this->image()) {
-    fprintf(stderr, "[mp-guard] SetPixel SKIP\n");
     return;
   }
   this->image()->putPixel(m_pos.x, m_pos.y, m_newColor);

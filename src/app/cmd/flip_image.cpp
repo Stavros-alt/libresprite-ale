@@ -42,7 +42,6 @@ void FlipImage::swap()
 
   // the image may be gone (see ClearImage guard).
   if (!image) {
-    fprintf(stderr, "[mp-guard] FlipImage::swap SKIP\n");
     return;
   }
 

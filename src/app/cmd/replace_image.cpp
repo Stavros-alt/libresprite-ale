@@ -56,7 +56,6 @@ void ReplaceImage::onUndo()
   // the images may be gone (replaced away and destroyed, then
   // referenced from an older undo branch). Skip rather than crash.
   if (!newImage || !m_copy) {
-      fprintf(stderr, "[mp-guard] ReplaceImage::onUndo SKIP\n");
       return;
     }
   m_copy->setId(m_oldImageId);
@@ -72,7 +71,6 @@ void ReplaceImage::onRedo()
   ASSERT(!sprite()->getImageRef(m_newImageId));
   // same guard as onUndo (see above).
   if (!oldImage || !m_copy) {
-    fprintf(stderr, "[mp-guard] ReplaceImage::onRedo SKIP oldId=%u\n", m_oldImageId);
     return;
   }
   m_copy->setId(m_newImageId);

@@ -46,7 +46,6 @@ void ClearImage::onUndo()
   // the image may be gone by undo time, so restoring into nothing
   // is impossible; skip the restore rather than crash.
   if (!image || !m_copy) {
-      fprintf(stderr, "[mp-guard] ClearImage::onUndo SKIP\n");
       return;
     }
 
