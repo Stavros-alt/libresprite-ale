@@ -429,7 +429,7 @@ bool ExtensionManager::installPackage(const std::string& zipPath) {
   return true;
 #else
   (void)zipPath;
-  return false; // no libarchive here; unzip by hand instead
+  return false;
 #endif
 }
 
