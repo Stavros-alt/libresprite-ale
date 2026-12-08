@@ -39,6 +39,9 @@ public:
   // Delivers queued events; held `change` events stay held during a stroke
   // unless forced (one forced pass at gesture end joins the open transaction).
   static void flush(bool force = false);
+  // the tool loop sets this for the whole gesture so change events defer
+  // until the release flush even when the editor looks idle mid stroke.
+  static void setToolStrokeActive(bool active);
 };
 
 } // namespace app

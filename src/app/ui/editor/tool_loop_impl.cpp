@@ -276,6 +276,13 @@ class ToolLoopImpl : public ToolLoopBase {
   gfx::Point m_maskOrigin;
   bool m_canceled;
   Transaction m_transaction;
+  // hold script changes for the whole gesture, mid stroke delivery
+  // would snapshot the expanded canvas origin and poison later diffs.
+  struct ToolStrokeDefer {
+    ToolStrokeDefer() { ScriptEvents::setToolStrokeActive(true); }
+    ~ToolStrokeDefer() { ScriptEvents::setToolStrokeActive(false); }
+  };
+  ToolStrokeDefer m_strokeDefer;
   ExpandCelCanvas* m_expandCelCanvas;
   Image* m_floodfillSrcImage;
 

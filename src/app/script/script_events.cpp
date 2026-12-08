@@ -58,6 +58,7 @@ struct Hub : doc::ContextObserver,
   std::map<app::DocumentUndo*, doc::Document*> undoOwners;
   int nextId = 1;
   int undoDepth = 0;
+  int toolStrokes = 0;
   bool initialized = false;
 
   // held so the slots stay connected (obs::connection RAII).
@@ -139,7 +140,11 @@ struct Hub : doc::ContextObserver,
   }
 
   // -- app::DocumentUndoObserver (undo/redo always reports fromUndo)
-  void onAddUndoState(app::DocumentUndo*) override {}
+  void onAddUndoState(app::DocumentUndo* history) override {
+    auto it = undoOwners.find(history);
+    if (it != undoOwners.end())
+      queueChange(it->second, undoDepth > 0);
+  }
   void onAfterUndo(app::DocumentUndo* history) override {
     auto it = undoOwners.find(history);
     if (it != undoOwners.end())
@@ -202,6 +207,13 @@ bool ScriptEvents::removeListener(int id) {
   return true;
 }
 
+void ScriptEvents::setToolStrokeActive(bool active) {
+  auto& hub = Hub::instance();
+  hub.toolStrokes += active ? 1 : -1;
+  if (hub.toolStrokes < 0)
+    hub.toolStrokes = 0;
+}
+
 void ScriptEvents::removeScriptListeners(const std::string& script) {
   auto& hub = Hub::instance();
   hub.listeners.erase(std::remove_if(hub.listeners.begin(), hub.listeners.end(),
@@ -221,8 +233,8 @@ void ScriptEvents::flush(bool force) {
     return;
   // Never deliver content changes during a stroke: a script replacing
   // the active cel would corrupt the tool loop stroke finalization.
-  bool deferChange = false;
-  if (app::current_editor) {
+  bool deferChange = hub.toolStrokes > 0;
+  if (!deferChange && app::current_editor) {
     auto state = app::current_editor->getState();
     deferChange = !state || typeid(*state) != typeid(app::StandbyState);
   }

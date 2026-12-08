@@ -1,42 +1,26 @@
 #!/bin/sh
-
+# pack with linuxdeploy: deps come from ldd so the app is never executed.
 
 out=$(pwd)
-src=$(pwd)
 APP="LibreSprite"
 ARCH="$(uname -m)"
 
 chmod +x libresprite
 
 mkdir -p LibreSprite/usr/bin
+cp libresprite LibreSprite/usr/bin/
+cp -r data LibreSprite/usr/bin/data
 
-mv ../../desktop/libresprite.desktop LibreSprite/
+cp ../../desktop/libresprite.desktop LibreSprite/
 cp ../../desktop/icons/hicolor/256x256/apps/libresprite.png LibreSprite/libresprite.png
 
-mv *.so* LibreSprite/usr/lib
+wget "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$ARCH.AppImage" -O linuxdeploy
+chmod +x ./linuxdeploy
+./linuxdeploy --appimage-extract-and-run \
+  --appdir LibreSprite \
+  -e LibreSprite/usr/bin/libresprite \
+  -d LibreSprite/libresprite.desktop \
+  -i LibreSprite/libresprite.png \
+  --output appimage
 
-# Create AppImage with lib4bin and Sharun
-(
-export ARCH="$(uname -m)" # Just to be double sure
-cd LibreSprite
-wget "https://raw.githubusercontent.com/VHSgunzo/sharun/refs/heads/main/lib4bin" -O ./lib4bin
-chmod +x ./lib4bin
-xvfb-run -a -- ./lib4bin -p -v -e -k -w \
-  ../libresprite \
-  /usr/lib/libpthread.so* \
-  /usr/lib/librt.so* \
-  /usr/lib/libstdc++.so* 
-ln ./sharun ./AppRun 
-./sharun -g
-)
-
-# Maybe the data folder is being read during initial run
-# This lets the run complete with expected original locations and then
-# copies it over afterwards using the below command
-mv "$out"/data "$out"/LibreSprite/bin
-
-wget "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$ARCH.AppImage" -O appimagetool
-chmod +x ./appimagetool
-./appimagetool --comp zstd \
-	--mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
-	-n "$out"/LibreSprite "$out"/"$APP"-anylinux-"$ARCH".AppImage
+mv "$APP"-"$ARCH".AppImage "$out"/"$APP"-anylinux-"$ARCH".AppImage
