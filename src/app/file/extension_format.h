@@ -114,6 +114,7 @@ public:
       if (!rawName)
         throw std::runtime_error("Archive entry has no name");
       std::string fileName = rawName;
+      normalizeSeparators(fileName);
       if (!base::is_safe_archive_entry_path(fileName))
         throw std::runtime_error(
             "Archive entry escapes destination directory: " + fileName);
@@ -160,6 +161,71 @@ public:
       }
     }
   }
+
+  // reads one entry into memory (same traversal caps as extractTo).
+  // throws when the entry is missing, unsafe, or not a regular file.
+  std::string readFile(const std::string& entryName)
+  {
+    constexpr uint64_t kMaxBytes = 1ull << 20; // manifests are small
+    for (;;)
+    {
+      archive_entry* entry{};
+      auto r = archive_read_next_header(a, &entry);
+      if (r == ARCHIVE_EOF)
+        break;
+      if (r != ARCHIVE_OK)
+        throw std::runtime_error("Error reading archive");
+      const char* rawName = archive_entry_pathname(entry);
+      std::string fileName = rawName ? rawName : "";
+      normalizeSeparators(fileName);
+      if (fileName != entryName)
+      {
+        archive_read_data_skip(a);
+        continue;
+      }
+      if (!base::is_safe_archive_entry_path(fileName))
+        throw std::runtime_error(
+            "Archive entry escapes destination directory: " + fileName);
+      if (archive_entry_filetype(entry) != AE_IFREG)
+        throw std::runtime_error("Archive entry is not a file: " + fileName);
+      std::string out;
+      uint64_t total = 0;
+      for (;;)
+      {
+        const void* buff{};
+        size_t size;
+#if ARCHIVE_VERSION_NUMBER >= 3000000
+        int64_t offset;
+#else
+        off_t offset;
+#endif
+        r = archive_read_data_block(a, &buff, &size, &offset);
+        if (r == ARCHIVE_EOF)
+          break;
+        if (r != ARCHIVE_OK)
+          throw std::runtime_error("Error reading archive");
+        total += size;
+        if (total > kMaxBytes)
+          throw std::runtime_error("Archive entry too large");
+        out.append(static_cast<const char*>(buff), size);
+      }
+      return out;
+    }
+    throw std::runtime_error("Archive has no entry: " + entryName);
+  }
+
+#ifndef _WIN32
+  // Windows zips store backslashes; libarchive preserves backslashes literally.
+  // treat backslashes as path separators (matches unzip behavior).
+  static void normalizeSeparators(std::string& path)
+  {
+    for (char& ch : path)
+      if (ch == '\\')
+        ch = '/';
+  }
+#else
+  static void normalizeSeparators(std::string&) {}
+#endif
 };
 
 } // namespace app

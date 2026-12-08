@@ -96,6 +96,7 @@ add_library(app-lib
   app.cpp
   app_brushes.cpp
   app_menus.cpp
+  extension_manager.cpp
   app_options.cpp
   app_render.cpp
   cmd.cpp
@@ -340,12 +341,14 @@ add_library(app-lib
   resource_finder.cpp
 
   script/app_scripting.cpp
+  script/script_events.cpp
   script/script_menu.cpp
   script/script_permission_dialog.cpp
   script/script_permissions.cpp
 
   script/api/app_script.cpp
   script/api/button_script.cpp
+  script/api/events_script.cpp
   script/api/checkbox_script.cpp
   script/api/colorbutton_script.cpp
   script/api/child_process_script.cpp
@@ -370,8 +373,10 @@ add_library(app-lib
   script/api/layer_script.cpp
   script/api/label_script.cpp
   script/api/linklabel_script.cpp
+  script/api/luadialog_script.cpp
   script/api/listbox_script.cpp
   script/api/pixelcolor_script.cpp
+  script/api/primitives_script.cpp
   script/api/palette_script.cpp
   script/api/palettelistbox_script.cpp
   script/api/storage_script.cpp

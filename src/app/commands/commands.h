@@ -36,6 +36,10 @@ namespace app {
 
     Command* getCommandByName(const char* name);
 
+    // registers an extension command (module takes ownership).
+    // returns false when a command with the same id already exists.
+    bool registerCommand(Command* cmd);
+
     CommandsList::iterator begin() { return m_commands.begin(); }
     CommandsList::iterator end() { return m_commands.end(); }
   };

@@ -13,6 +13,8 @@
 
 #include "doc/cel.h"
 
+#include <stdexcept>
+
 namespace app {
 namespace cmd {
 
@@ -25,7 +27,12 @@ WithCel::WithCel(std::shared_ptr<Cel> cel)
 
 std::shared_ptr<Cel> WithCel::cel()
 {
-  return std::static_pointer_cast<Cel>(get<Cel>(m_celId)->shared_from_this());
+  // a missing registry entry means the cel died before undo ran.
+  // throw instead of crashing in shared_from_this.
+  doc::Cel* raw = get<Cel>(m_celId);
+  if (!raw)
+    throw std::runtime_error{"cel no longer exists (stale undo reference)"};
+  return std::static_pointer_cast<Cel>(raw->shared_from_this());
 }
 
 } // namespace cmd

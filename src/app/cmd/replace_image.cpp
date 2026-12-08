@@ -7,6 +7,8 @@
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
+
+#include <cstdio>
 #endif
 
 #include "app/cmd/replace_image.h"
@@ -50,6 +52,13 @@ void ReplaceImage::onUndo()
   ImageRef newImage = sprite()->getImageRef(m_newImageId);
   ASSERT(newImage);
   ASSERT(!sprite()->getImageRef(m_oldImageId));
+  if (sprite()->getImageRef(m_oldImageId))
+  // the images may be gone (replaced away and destroyed, then
+  // referenced from an older undo branch). Skip rather than crash.
+  if (!newImage || !m_copy) {
+      fprintf(stderr, "[mp-guard] ReplaceImage::onUndo SKIP\n");
+      return;
+    }
   m_copy->setId(m_oldImageId);
 
   replaceImage(m_newImageId, m_copy);
@@ -61,6 +70,11 @@ void ReplaceImage::onRedo()
   ImageRef oldImage = sprite()->getImageRef(m_oldImageId);
   ASSERT(oldImage);
   ASSERT(!sprite()->getImageRef(m_newImageId));
+  // same guard as onUndo (see above).
+  if (!oldImage || !m_copy) {
+    fprintf(stderr, "[mp-guard] ReplaceImage::onRedo SKIP oldId=%u\n", m_oldImageId);
+    return;
+  }
   m_copy->setId(m_newImageId);
 
   replaceImage(m_oldImageId, m_copy);

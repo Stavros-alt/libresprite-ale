@@ -60,6 +60,9 @@ namespace app {
     Context* m_ctx;
     DocumentUndo* m_undo;
     CmdTransaction* m_cmds;
+    // Nested transactions join the open one on the same undo history
+    // instead of pushing a new step; only the outermost commit lands.
+    bool m_owner;
   };
 
 } // namespace app

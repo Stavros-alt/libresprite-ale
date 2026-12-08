@@ -196,6 +196,77 @@ namespace {
     cfg.modifiers = parseSelectionMode(opts, methodName);
     return cfg;
   }
+  // Merge another mask into target: union keeps pixels present in
+  // either, intersect keeps only the overlap, subtract drops the rest.
+  enum class MaskMerge { Union, Intersect, Subtract };
+  void mergeMasks(doc::Mask& target, const doc::Mask& other, MaskMerge op) {
+    if (op == MaskMerge::Intersect) {
+      gfx::Rect b = target.bounds();
+      for (int y = b.y; y < b.y + b.h; ++y)
+        for (int x = b.x; x < b.x + b.w; ++x)
+          if (target.containsPoint(x, y) && !other.containsPoint(x, y))
+            target.subtract(gfx::Rect(x, y, 1, 1));
+      return;
+    }
+    gfx::Rect b = other.bounds();
+    for (int y = b.y; y < b.y + b.h; ++y)
+      for (int x = b.x; x < b.x + b.w; ++x) {
+        if (!other.containsPoint(x, y))
+          continue;
+        bool inTarget = target.containsPoint(x, y);
+        if (op == MaskMerge::Union && !inTarget)
+          target.add(gfx::Rect(x, y, 1, 1));
+        else if (op == MaskMerge::Subtract && inTarget)
+          target.subtract(gfx::Rect(x, y, 1, 1));
+      }
+  }
+
+  // Commit a modified copy as the document selection: one undo step.
+  void commitMask(app::Document* doc, doc::Mask& mask) {
+    app::Transaction tx(app::UIContext::instance(), "Script Execution", app::DoesntModifyDocument);
+    tx.execute(new app::cmd::SetMask(doc, &mask));
+    tx.commit();
+    doc->generateMaskBoundaries();
+    update_screen_for_document(doc);
+  }
+
+  // Combine with another selection (or rect for add): detached targets
+  // merge in place, live ones commit a modified copy (one undo step).
+  void combineSelections(script_api::SelectionSite& site, JSON::Value& arg, const char* methodName,
+                           MaskMerge op) {
+    auto* doc = activeDocument();
+    doc::Mask* srcMask = nullptr;
+    gfx::Rect srcRect(0, 0, 0, 0);
+    bool srcIsRect = false;
+    if (arg.isNative()) {
+      auto& [ptr, type] = arg.native();
+      if (ptr && type == typeid(script_api::SelectionSite)) {
+        auto* other = static_cast<script_api::SelectionSite*>(ptr.get());
+        srcMask = other->mask ? other->mask.get() : doc->mask();
+      } else if (ptr && type == typeid(gfx::Rect)) {
+        if (op != MaskMerge::Union)
+          throw std::runtime_error(std::string(methodName) + ": a Selection is expected");
+        srcRect = *static_cast<gfx::Rect*>(ptr.get());
+        srcIsRect = true;
+      }
+    }
+    if (!srcMask && !srcIsRect)
+      throw std::runtime_error(std::string(methodName) + ": a Rectangle or Selection is expected");
+    if (site.mask) {
+      if (srcIsRect)
+        site.mask->add(srcRect);
+      else
+        mergeMasks(*site.mask, *srcMask, op);
+      return;
+    }
+    doc::Mask result;
+    result.copyFrom(doc->mask());
+    if (srcIsRect)
+      result.add(srcRect);
+    else
+      mergeMasks(result, *srcMask, op);
+    commitMask(doc, result);
+  }
 } // namespace
 
 class SelectionExtension : public Extension {
@@ -204,7 +275,8 @@ public:
     using namespace script_api;
     auto& clazz = addClass<void, SelectionSite>("Selection");
     clazz.setConstructor() = []() -> std::shared_ptr<SelectionSite> {
-      static std::shared_ptr<SelectionSite> site = std::make_shared<SelectionSite>();
+      auto site = std::make_shared<SelectionSite>();
+      site->mask = std::make_shared<doc::Mask>();
       return site;
     };
 
@@ -243,17 +315,59 @@ public:
       return {};
     };
 
-    clazz.addGetter("bounds") = [](SelectionSite&) -> JSON::Value {
-      auto* doc = activeDocument();
-      if (!doc->isMaskVisible())
-        return JSON::Value{JSON::Special::Null};
-      gfx::Rect b = doc->mask()->bounds();
+    clazz.addGetter("bounds") = [](SelectionSite& site) -> JSON::Value {
+      gfx::Rect b(0, 0, 0, 0);
+      if (site.mask) {
+        if (site.mask->isEmpty())
+          return JSON::Value{JSON::Special::Null};
+        b = site.mask->bounds();
+      } else {
+        auto* doc = activeDocument();
+        if (!doc->isMaskVisible())
+          return JSON::Value{JSON::Special::Null};
+        b = doc->mask()->bounds();
+      }
       return JSON::makeObject({
         {"x", (double)b.x},
         {"y", (double)b.y},
         {"width", (double)b.w},
         {"height", (double)b.h},
       });
+    };
+
+    clazz.addGetter("isEmpty") = [](SelectionSite& site) -> JSON::Value {
+      if (site.mask)
+        return site.mask->isEmpty();
+      auto* doc = activeDocument();
+      return !doc->isMaskVisible() || doc->mask()->isEmpty();
+    };
+
+    // contains(x, y): point in sprite space; hidden or empty means outside.
+    clazz.addMethod("contains") = [](SelectionSite& site, double x, double y) -> JSON::Value {
+      if (site.mask)
+        return site.mask->containsPoint((int)x, (int)y);
+      auto* doc = activeDocument();
+      if (!doc->isMaskVisible())
+        return false;
+      return doc->mask()->containsPoint((int)x, (int)y);
+    };
+
+    // add(rectOrSelection): union into the selection.
+    clazz.addMethod("add") = [](SelectionSite& site, JSON::Value& arg) -> JSON::Value {
+      combineSelections(site, arg, "selection.add", MaskMerge::Union);
+      return {};
+    };
+
+    // intersect(selection): keep only the overlap.
+    clazz.addMethod("intersect") = [](SelectionSite& site, JSON::Value& arg) -> JSON::Value {
+      combineSelections(site, arg, "selection.intersect", MaskMerge::Intersect);
+      return {};
+    };
+
+    // subtract(selection): drop the overlap.
+    clazz.addMethod("subtract") = [](SelectionSite& site, JSON::Value& arg) -> JSON::Value {
+      combineSelections(site, arg, "selection.subtract", MaskMerge::Subtract);
+      return {};
     };
 
     // lasso(points, { mode, frame }) runs the lasso tool: the freehand

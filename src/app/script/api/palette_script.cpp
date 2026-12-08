@@ -38,6 +38,14 @@ public:
       return (double)pal.getEntry((int)i);
     };
 
+    clazz.addMethod("getColor") = [](doc::Palette& pal, double i) -> JSON::Value {
+      int idx = (int)i;
+      if (idx < 0 || idx >= pal.size())
+        return JSON::Value{JSON::Special::Null};
+      return JSON::makeNative(std::make_shared<script_api::CompatColor>(
+          app::Color::fromImage(doc::IMAGE_RGB, pal.getEntry(idx))));
+    };
+
     // `set` is variadic: `set(i, color)`, `set(i, r, g, b)`, or `set(i, r, g, b, a)`.
     // Missing trailing args are padded with `undefined`; the form is disambiguated
     // by which trailing args are defined.

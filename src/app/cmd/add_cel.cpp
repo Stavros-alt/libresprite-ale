@@ -7,6 +7,8 @@
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
+
+#include <cstdio>
 #endif
 
 #include "app/cmd/add_cel.h"

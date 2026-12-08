@@ -19,77 +19,87 @@
 #include "doc/layer.h"
 #include "doc/sprite.h"
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 // `Layer` wraps a `doc::Layer` (a snapshot of a specific layer, obtained via
 // `sprite.layer(i)`).
 class LayerExtension : public Extension {
 public:
   LayerExtension() {
-    auto& clazz = addClass<void, doc::Layer>("Layer");
+    auto& clazz = addClass<void, script_api::LayerHandle>("Layer");
     clazz.setConstructor() = []() -> std::shared_ptr<void> {
       throw std::runtime_error{"Layer cannot be constructed directly"};
     };
 
-    clazz.addGetter("name") = [](doc::Layer& layer) -> JSON::Value {
-      return std::string{layer.name()};
+    clazz.addGetter("name") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return std::string{script_api::resolveLayer(h)->name()};
     };
-    clazz.addSetter("name") = [](doc::Layer& layer, JSON::Value& v) {
-      layer.setName(static_cast<std::string>(v));
-    };
-
-    clazz.addGetter("isImage") = [](doc::Layer& layer) -> JSON::Value {
-      return layer.isImage();
-    };
-    clazz.addGetter("isBackground") = [](doc::Layer& layer) -> JSON::Value {
-      return layer.isBackground();
-    };
-    clazz.addGetter("isTransparent") = [](doc::Layer& layer) -> JSON::Value {
-      return layer.isTransparent();
+    clazz.addSetter("name") = [](script_api::LayerHandle& h, JSON::Value& v) {
+      script_api::resolveLayer(h)->setName(static_cast<std::string>(v));
     };
 
-    clazz.addGetter("isVisible") = [](doc::Layer& layer) -> JSON::Value {
-      return layer.isVisible();
+    clazz.addGetter("isImage") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isImage();
     };
-    clazz.addSetter("isVisible") = [](doc::Layer& layer, JSON::Value& v) {
-      layer.setVisible(static_cast<bool>(v));
+    clazz.addGetter("isBackground") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isBackground();
     };
-
-    clazz.addGetter("isEditable") = [](doc::Layer& layer) -> JSON::Value {
-      return layer.isEditable();
-    };
-    clazz.addSetter("isEditable") = [](doc::Layer& layer, JSON::Value& v) {
-      layer.setEditable(static_cast<bool>(v));
+    clazz.addGetter("isTransparent") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isTransparent();
     };
 
-    clazz.addGetter("isMovable") = [](doc::Layer& layer) -> JSON::Value {
-      return layer.isMovable();
+    clazz.addGetter("isVisible") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isVisible();
     };
-    clazz.addGetter("isContinuous") = [](doc::Layer& layer) -> JSON::Value {
-      return layer.isContinuous();
-    };
-    clazz.addGetter("flags") = [](doc::Layer& layer) -> JSON::Value {
-      return (double)static_cast<int>(layer.flags());
+    clazz.addSetter("isVisible") = [](script_api::LayerHandle& h, JSON::Value& v) {
+      script_api::resolveLayer(h)->setVisible(static_cast<bool>(v));
     };
 
-    clazz.addGetter("celCount") = [](doc::Layer& layer) -> JSON::Value {
-      if (layer.isImage())
-        return (double)static_cast<doc::LayerImage*>(&layer)->getCelsCount();
+    clazz.addGetter("isEditable") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isEditable();
+    };
+    clazz.addSetter("isEditable") = [](script_api::LayerHandle& h, JSON::Value& v) {
+      script_api::resolveLayer(h)->setEditable(static_cast<bool>(v));
+    };
+
+    clazz.addGetter("isMovable") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isMovable();
+    };
+    clazz.addGetter("isContinuous") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isContinuous();
+    };
+    clazz.addGetter("flags") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return (double)static_cast<int>(script_api::resolveLayer(h)->flags());
+    };
+
+    clazz.addGetter("celCount") = [](script_api::LayerHandle& h) -> JSON::Value {
+      doc::Layer* layer = script_api::resolveLayer(h);
+      if (layer->isImage())
+        return (double)static_cast<doc::LayerImage*>(layer)->getCelsCount();
       return 0.0;
     };
 
-    clazz.addMethod("cel") = [](doc::Layer& layer, double i) -> JSON::Value {
-      return JSON::makeNative(layer.cel((doc::frame_t)i));
+    clazz.addMethod("cel") = [](script_api::LayerHandle& h, double i) -> JSON::Value {
+      doc::Layer* layer = script_api::resolveLayer(h);
+      if (!layer->isImage())
+        return JSON::Value{JSON::Special::Null};
+      auto cel = static_cast<doc::LayerImage*>(layer)->cel((doc::frame_t)i);
+      if (!cel)
+        return JSON::Value{JSON::Special::Null};
+      return JSON::makeNative(script_api::wrapCel(cel.get()));
     };
 
-    // The ASSERT in DocumentApi::addCel is debug-only, so the wrapper checks
-    // the preconditions itself and throws (surfaces as a JS exception).
-    clazz.addMethod("createCel") = [](doc::Layer& layer, double i) -> JSON::Value {
-      if (!layer.isImage())
+    // the ASSERT in DocumentApi::addCel is debug only, so the wrapper checks
+    // the preconditions and throws (surfaces as a script exception).
+    clazz.addMethod("createCel") = [](script_api::LayerHandle& h, double i) -> JSON::Value {
+      doc::Layer* layer = script_api::resolveLayer(h);
+      if (!layer->isImage())
         throw std::runtime_error{"createCel: not an image layer"};
       auto frame = static_cast<doc::frame_t>(i);
-      auto* li = static_cast<doc::LayerImage*>(&layer);
+      auto* li = static_cast<doc::LayerImage*>(layer);
       auto* sprite = li->sprite();
       if (frame < 0 || frame >= sprite->totalFrames())
         throw std::runtime_error{"createCel: frame out of range"};
@@ -101,7 +111,77 @@ public:
       doc::ImageRef image(doc::Image::create(sprite->pixelFormat(), sprite->width(), sprite->height()));
       auto cel = doc->getApi(tx).addCel(li, frame, image);
       tx.commit();
-      return JSON::makeNative(script_api::wrap(cel.get()));
+      return JSON::makeNative(script_api::wrapCel(cel.get()));
+    };
+
+    clazz.addGetter("isTilemap") = [](script_api::LayerHandle&) -> JSON::Value {
+      return false; // no tilemap support.
+    };
+
+    // stackIndex: position within the parent folder, 0 = bottom (first).
+    // only relative use matters; getter and setter agree on a convention.
+    clazz.addGetter("stackIndex") = [](script_api::LayerHandle& h) -> JSON::Value {
+      doc::Layer* layer = script_api::resolveLayer(h);
+      doc::LayerFolder* parent = layer->parent();
+      if (!parent)
+        return 0.0;
+      int i = 0;
+      for (doc::Layer* sibling : parent->getLayersList()) {
+        if (sibling == layer)
+          return (double)i;
+        ++i;
+      }
+      return 0.0;
+    };
+    clazz.addSetter("stackIndex") = [](script_api::LayerHandle& h, JSON::Value& v) {
+      doc::Layer* live = script_api::resolveLayer(h);
+      doc::LayerFolder* parent = live->parent();
+      if (!parent)
+        return;
+      std::vector<doc::Layer*> siblings(parent->getLayersList().begin(),
+                                         parent->getLayersList().end());
+      siblings.erase(std::remove(siblings.begin(), siblings.end(), live), siblings.end());
+      int i = std::clamp((int)v.number(), 0, (int)siblings.size());
+      auto* doc = static_cast<app::Document*>(live->sprite()->document());
+      script_api::DocumentTx tx(doc);
+      auto api = doc->getApi(*tx.tx);
+      if (i >= (int)siblings.size()) {
+        if (!siblings.empty())
+          api.restackLayerAfter(live, siblings.back());
+      } else if (i == 0) {
+        api.restackLayerBefore(live, siblings.front());
+      } else {
+        api.restackLayerAfter(live, siblings[i - 1]);
+      }
+      tx.commit();
+    };
+
+    clazz.addGetter("parent") = [](script_api::LayerHandle& h) -> JSON::Value {
+      doc::LayerFolder* parent = script_api::resolveLayer(h)->parent();
+      if (!parent)
+        return JSON::Value{JSON::Special::Null};
+      return JSON::makeNative(script_api::wrapLayer(static_cast<doc::Layer*>(parent)));
+    };
+    clazz.addSetter("parent") = [](script_api::LayerHandle& h, JSON::Value& v) {
+      if (!v.isNative())
+        return; // nil (top level) or unknown: do nothing.
+      doc::Layer* live = script_api::resolveLayer(h);
+      auto& [ptr, type] = v.native();
+      auto* folder = (ptr && type == typeid(script_api::LayerHandle))
+                         ? dynamic_cast<doc::LayerFolder*>(script_api::resolveLayer(
+                               *static_cast<script_api::LayerHandle*>(ptr.get())))
+                         : nullptr;
+      if (folder)
+        folder = static_cast<doc::LayerFolder*>(
+            script_api::findLiveLayer(live->sprite(), folder));
+      if (!folder || folder == live->parent())
+        return;
+      auto* doc = static_cast<app::Document*>(live->sprite()->document());
+      script_api::DocumentTx tx(doc);
+      auto api = doc->getApi(*tx.tx);
+      api.removeLayer(live);
+      api.addLayer(folder, live, folder->getLastLayer());
+      tx.commit();
     };
   }
 };

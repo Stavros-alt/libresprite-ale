@@ -20,8 +20,14 @@
 #include "app/commands/commands.h"
 #include "app/commands/params.h"
 #include "app/document.h"
+#include "app/commands/command.h"
 #include "app/modules/editors.h"
+#include "app/pref/preferences.h"
+#include "app/tools/tool.h"
+#include "app/tools/tool_box.h"
+#include "doc/layer.h"
 #include "app/script/app_scripting.h"
+#include "app/script/script_events.h"
 #include "app/script/script_permissions.h"
 #include "app/ui/editor/editor.h"
 #include "app/ui_context.h"
@@ -72,15 +78,19 @@ public:
       auto site = app::current_editor->getSite();
       if (!site.image())
         return JSON::Value{JSON::Special::Null};
-      return JSON::makeNative(std::make_shared<script_api::ImageSite>(site));
+      auto imgSite = std::make_shared<script_api::ImageSite>(site);
+      imgSite->imageId = site.image()->id();
+      return JSON::makeNative(imgSite);
     };
 
-    // The `Sprite` proxy re-resolves the active document, so a fresh
-    // SpriteSite behaves identically to the `sprite` global.
+    // the SpriteSite proxy resolves the active document on every access, so one shared
+    // stateless instance keeps Lua == stable across accesses.
     clazz.addGetter("activeSprite") = [](AppObject&) -> JSON::Value {
       if (!AppObject::activeDocument())
         return JSON::Value{JSON::Special::Null};
-      return JSON::makeNative(std::make_shared<script_api::SpriteSite>());
+      static std::shared_ptr<script_api::SpriteSite> site =
+          std::make_shared<script_api::SpriteSite>();
+      return JSON::makeNative(site);
     };
 
     clazz.addGetter("activeDocument") = [](AppObject&) -> JSON::Value {
@@ -88,6 +98,126 @@ public:
       if (!doc)
         return JSON::Value{JSON::Special::Null};
       return JSON::makeNative(script_api::wrap<doc::Document>(doc));
+    };
+
+    clazz.addGetter("activeCel") = [](AppObject&) -> JSON::Value {
+      if (!app::current_editor)
+        return JSON::Value{JSON::Special::Null};
+      auto cel = app::current_editor->getSite().cel();
+      if (!cel)
+        return JSON::Value{JSON::Special::Null};
+      // id handle resolved on every access, never a dangling raw pointer.
+      return JSON::makeNative(script_api::wrapCel(const_cast<doc::Cel*>(cel.get())));
+    };
+
+    clazz.addGetter("activeLayer") = [](AppObject&) -> JSON::Value {
+      if (!app::current_editor)
+        return JSON::Value{JSON::Special::Null};
+      doc::Layer* layer =
+          const_cast<doc::Layer*>(app::current_editor->getSite().layer());
+      if (!layer)
+        return JSON::Value{JSON::Special::Null};
+      return JSON::makeNative(script_api::wrapLayer(layer));
+    };
+    clazz.addSetter("activeLayer") = [](AppObject&, JSON::Value& v) {
+      if (!app::current_editor || !v.isNative())
+        return;
+      auto& [ptr, type] = v.native();
+      auto* sprite = app::current_editor->getSite().sprite();
+      if (type != typeid(script_api::LayerHandle) || !ptr || !sprite)
+        return;
+      doc::Layer* live = script_api::resolveLayer(
+          *static_cast<script_api::LayerHandle*>(ptr.get()));
+      if (live)
+        app::current_editor->setLayer(live);
+    };
+
+    clazz.addGetter("activeFrame") = [](AppObject&) -> JSON::Value {
+      JSON::Value frame;
+      frame.object()["frameNumber"] = app::current_editor
+                                             ? (double)app::current_editor->getSite().frame()
+                                             : 0.0;
+      return frame;
+    };
+
+    clazz.addGetter("tool") = [](AppObject&) -> JSON::Value {
+      JSON::Value tool;
+      auto* active = app::App::instance()->activeTool();
+      tool.object()["id"] = active ? active->getId() : std::string{};
+      return tool;
+    };
+
+    clazz.addGetter("fgColor") = [](AppObject&) -> JSON::Value {
+      return JSON::makeNative(std::make_shared<script_api::CompatColor>(
+          app::Preferences::instance().colorBar.fgColor()));
+    };
+    clazz.addSetter("fgColor") = [](AppObject&, JSON::Value& v) {
+      try {
+        app::Preferences::instance().colorBar.fgColor(
+            script_api::colorFromValue(v).color);
+      } catch (...) {
+      }
+    };
+
+    clazz.addGetter("bgColor") = [](AppObject&) -> JSON::Value {
+      return JSON::makeNative(std::make_shared<script_api::CompatColor>(
+          app::Preferences::instance().colorBar.bgColor()));
+    };
+    clazz.addSetter("bgColor") = [](AppObject&, JSON::Value& v) {
+      try {
+        app::Preferences::instance().colorBar.bgColor(
+            script_api::colorFromValue(v).color);
+      } catch (...) {
+      }
+    };
+
+    clazz.addGetter("apiVersion") = [](AppObject&) -> JSON::Value {
+      return 21.0;
+    };
+
+    clazz.addGetter("events") = [](AppObject&) -> JSON::Value {
+      return JSON::makeNative(std::make_shared<app::EventsBinding>());
+    };
+
+    clazz.addGetter("preferences") = [](AppObject&) -> JSON::Value {
+      JSON::Value prefs;
+      auto& o = prefs.object();
+      o["general"].object()["ui_scale"] =
+          (double)app::Preferences::instance().experimental.uiScale();
+      auto toolFn = std::make_shared<JSON::Function>([](const JSON::Array& args) -> JSON::Value {
+        JSON::Value toolPref;
+        std::string id;
+        if (!args.empty()) {
+          JSON::Value idVal = args[0]; // mutable copy (accessors mutate)
+          if (idVal.isString())
+            id = idVal.string();
+        }
+        auto* tool = app::App::instance()->toolBox()->getToolById(id);
+        int size = 1;
+        if (tool)
+          size = app::Preferences::instance().tool(tool).brush.size();
+        toolPref.object()["brush"].object()["size"] = (double)size;
+        return toolPref;
+      });
+      o["tool"] = JSON::FunctionRef{toolFn};
+      return prefs;
+    };
+
+    clazz.addMethod("undo") = [](AppObject&) -> JSON::Value {
+      auto* ctx = app::UIContext::instance();
+      if (!ctx)
+        return JSON::Value{false};
+      auto* undo =
+          app::CommandsModule::instance()->getCommandByName(app::CommandId::Undo);
+      if (!undo || !undo->isEnabled(ctx))
+        return JSON::Value{false};
+      ctx->executeCommand(undo);
+      return JSON::Value{true};
+    };
+
+    clazz.addMethod("refresh") = [](AppObject&) -> JSON::Value {
+      ui::Manager::getDefault()->invalidate();
+      return JSON::Value{JSON::Special::Undefined};
     };
 
     clazz.addGetter("version") = [](AppObject&) -> JSON::Value {
@@ -239,7 +369,76 @@ public:
     };
   }
 
-  std::string init(const std::string&, JSON::Value&) override {
+  std::string init(const std::string& language, JSON::Value&) override {
+    if (language == "lua")
+      return R"(
+      app = App.new()
+      app.pixelColor = PixelColor.new()
+      -- Aseprite calls these dot style with no self; wrap the methods.
+      do
+        local _app = app
+        local _undo, _refresh = app.undo, app.refresh
+        app.undo = function() return _undo(_app) end
+        app.refresh = function() return _refresh(_app) end
+      end
+      -- same for app.pixelColor: detached captures carry no receiver,
+      -- so bind once; detached, dot and colon calls then work.
+      do
+        local _pc = app.pixelColor
+        app.pixelColor = {
+          rgba = function(...) return _pc:rgba(...) end,
+          rgbaR = function(...) return _pc:rgbaR(...) end,
+          rgbaG = function(...) return _pc:rgbaG(...) end,
+          rgbaB = function(...) return _pc:rgbaB(...) end,
+          rgbaA = function(...) return _pc:rgbaA(...) end,
+          graya = function(...) return _pc:graya(...) end,
+          grayaV = function(...) return _pc:grayaV(...) end,
+          grayaA = function(...) return _pc:grayaA(...) end,
+        }
+      end
+      -- Aseprite's Color (the "Color" global is the dialog color button
+      -- widget; the value type registers as ScriptColor).
+      Color = ScriptColor
+      -- Aseprite's declarative Dialog (the "Dialog" global is the
+      -- imperative JS dialog class; the Lua builder is LuaDialog).
+      Dialog = LuaDialog
+      -- Aseprite ColorMode values (pixel format ordinals; TILEMAP is a
+      -- sentinel: this fork has no tilemap layers).
+      ColorMode = { RGB = 0, GRAYSCALE = 1, INDEXED = 2, BITMAP = 3, TILEMAP = -1 }
+      -- app.transaction(name?, fn): runs fn with a shared transaction so
+      -- the group's writes commit as one undo step (a throwing fn rolls back).
+      app.transaction = function(name, fn)
+        if fn == nil then fn = name end
+        if type(fn) ~= "function" then
+          error("app.transaction: fn must be a function")
+        end
+        local key = __transactionEnter()
+        local ok, err = pcall(fn)
+        __transactionLeave(key, ok and true or false)
+        if not ok then error(err) end
+      end
+      -- Aseprite Timer{interval, ontick} over the tick pump timers.
+      -- interval is seconds (Aseprite convention); setInterval takes ms.
+      Timer = {}
+      function Timer.new(spec)
+        local t = { interval = spec.interval or 1, ontick = spec.ontick, _id = nil }
+        function t:start()
+          if self._id == nil and self.ontick ~= nil then
+            self._id = setInterval(self.ontick, math.floor(self.interval * 1000))
+          end
+        end
+        function t:stop()
+          if self._id ~= nil then
+            clearInterval(self._id)
+            self._id = nil
+          end
+        end
+        return t
+      end
+      setmetatable(Timer, { __call = function(_, spec) return Timer.new(spec) end })
+    )";
+    if (language != "js")
+      return "";
     return R"(
       globalThis.app = new App();
       // Lazily expose the pixelColor / command globals as sub-objects (the

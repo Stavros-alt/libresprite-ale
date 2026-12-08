@@ -7,6 +7,8 @@
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
+
+#include <cstdio>
 #endif
 
 #include "app/cmd/clear_image.h"
@@ -40,6 +42,13 @@ void ClearImage::onExecute()
 void ClearImage::onUndo()
 {
   Image* image = this->image();
+
+  // the image may be gone by undo time, so restoring into nothing
+  // is impossible; skip the restore rather than crash.
+  if (!image || !m_copy) {
+      fprintf(stderr, "[mp-guard] ClearImage::onUndo SKIP\n");
+      return;
+    }
 
   copy_image(image, m_copy.get());
   m_copy.reset();

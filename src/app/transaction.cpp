@@ -17,15 +17,38 @@
 #include "app/document_undo.h"
 #include "doc/sprite.h"
 
+#include <map>
+
 namespace app {
 
 using namespace doc;
 
+namespace {
+
+// One open Transaction per undo history; later ones on the same history
+// join instead of pushing a new step.
+std::map<DocumentUndo*, Transaction*>& openTransactions() {
+  static std::map<DocumentUndo*, Transaction*> open;
+  return open;
+}
+
+} // namespace
+
 Transaction::Transaction(Context* ctx, const std::string& label, Modification modification)
   : m_ctx(ctx)
   , m_cmds(NULL)
+  , m_owner(true)
 {
   m_undo = m_ctx->activeDocument()->undoHistory();
+  auto& open = openTransactions();
+  auto it = open.find(m_undo);
+  if (it != open.end()) {
+    // join the open transaction and share the command list; commit and
+    // and rollback do nothing, the owner settles everything.
+    m_cmds = it->second->m_cmds;
+    m_owner = false;
+    return;
+  }
   m_cmds = new CmdTransaction(label,
     modification == Modification::ModifyDocument,
     m_undo->savedCounter());
@@ -34,6 +57,7 @@ Transaction::Transaction(Context* ctx, const std::string& label, Modification mo
   // SpritePosition. Sub-cmds are executed then one by one, in
   // Transaction::execute()
   m_cmds->execute(m_ctx);
+  open[m_undo] = this;
 }
 
 Transaction::~Transaction()
@@ -55,19 +79,31 @@ void Transaction::commit()
 {
   ASSERT(m_cmds);
 
+  if (!m_owner) {
+    // joined: the owner commits the shared commands as one step.
+    m_cmds = NULL;
+    return;
+  }
   m_cmds->commit();
   m_undo->add(m_cmds);
   m_cmds = NULL;
+  openTransactions().erase(m_undo);
 }
 
 void Transaction::rollback()
 {
+  if (!m_owner) {
+    // joined: no private commands to undo, the owner settles everything.
+    m_cmds = NULL;
+    return;
+  }
   ASSERT(m_cmds);
 
   m_cmds->undo();
 
   delete m_cmds;
   m_cmds = NULL;
+  openTransactions().erase(m_undo);
 }
 
 void Transaction::execute(Cmd* cmd)

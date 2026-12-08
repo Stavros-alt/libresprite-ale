@@ -24,3 +24,6 @@ build
 /.cache/
 *~
 /android/
+
+# KDE directory metadata
+.directory

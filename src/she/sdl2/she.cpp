@@ -44,6 +44,13 @@
 #include <optional>
 #include <thread>
 
+#ifdef __linux__
+#include <X11/Xlib.h>
+// sdl3 may emit window requests while the window is being destroyed;
+// the default Xlib handler would exit mid loop, so untrapped X errors are ignored.
+static int ignoreXErrors(Display*, XErrorEvent*) { return 0; }
+#endif
+
 #define SDL_HINT_WINDOWS_DPI_AWARENESS "SDL_WINDOWS_DPI_AWARENESS"
 
 float penPressure = 0;
@@ -1460,6 +1467,9 @@ int main(const int argc, char* argv[]) {
     std::cerr << "Critical: Could not initialize SDL2. Aborting." << std::endl;
     return -1;
   }
+#ifdef __linux__
+  XSetErrorHandler(ignoreXErrors);
+#endif
   if (!IMG_Init(-1)) {
     std::cerr << "Critical: Could not initialize SDL2_image (" << IMG_GetError() << "). Aborting." << std::endl;
     return -2;

@@ -10,18 +10,24 @@
 #include "di.hpp"
 #include "app/script/api/script_api_common.h"
 
+#include "app/cmd/copy_region.h"
 #include "app/cmd/set_sprite_size.h"
 #include "app/commands/commands.h"
 #include "app/commands/params.h"
 #include "app/document.h"
 #include "app/document_api.h"
+#include "app/script/script_events.h"
 #include "app/file/palette_file.h"
 #include "app/transaction.h"
 #include "app/ui_context.h"
+#include "doc/cel.h"
 #include "doc/document.h"
+#include "doc/image.h"
 #include "doc/layer.h"
 #include "doc/palette.h"
 #include "doc/sprite.h"
+#include "gfx/point.h"
+#include "gfx/rect.h"
 
 #include <memory>
 #include <stdexcept>
@@ -94,13 +100,21 @@ public:
       return JSON::makeNative(std::make_shared<SelectionSite>());
     };
 
+    clazz.addGetter("events") = [](SpriteSite&) -> JSON::Value {
+      auto binding = std::make_shared<app::EventsBinding>();
+      binding->doc = activeSprite()->document();
+      return JSON::makeNative(binding);
+    };
+
     clazz.addGetter("palette") = [](SpriteSite&) -> JSON::Value {
       return JSON::makeNative(wrap(activeSprite()->palette(0)));
     };
 
     clazz.addMethod("layer") = [](SpriteSite&, double i) -> JSON::Value {
       auto* layer = activeSprite()->indexToLayer(doc::LayerIndex((int)i));
-      return JSON::makeNative(wrap(layer));
+      if (!layer)
+        return JSON::Value{JSON::Special::Null};
+      return JSON::makeNative(wrapLayer(layer));
     };
 
     // In the proxy model each mutation commits its own transaction, so there
@@ -157,6 +171,126 @@ public:
         doc->getApi(tx).setPalette(activeSprite(), 0, palette.get());
         tx.commit();
       }
+      return {};
+    };
+
+    clazz.addGetter("bounds") = [](SpriteSite&) -> JSON::Value {
+      auto* spr = activeSprite();
+      gfx::Rect bounds(0, 0, 0, 0);
+      bool first = true;
+      for (doc::LayerIndex i(0); i < spr->countLayers(); ++i) {
+        auto* layer = spr->indexToLayer(i);
+        if (!layer || !layer->isImage())
+          continue;
+        auto* imgLayer = static_cast<doc::LayerImage*>(layer);
+        for (doc::frame_t f(0); f < spr->totalFrames(); ++f) {
+          auto cel = imgLayer->cel(f);
+          if (!cel || !cel->image() || cel->image()->width() <= 0 ||
+              cel->image()->height() <= 0)
+            continue;
+          gfx::Rect r(cel->x(), cel->y(), cel->image()->width(), cel->image()->height());
+          bounds = first ? r : bounds.createUnion(r);
+          first = false;
+        }
+      }
+      return JSON::makeNative(std::make_shared<gfx::Rect>(bounds));
+    };
+
+    clazz.addGetter("palettes") = [](SpriteSite&) -> JSON::Value {
+      JSON::Value arr;
+      arr.array().push_back(JSON::makeNative(wrap(activeSprite()->palette(0))));
+      return arr;
+    };
+
+    clazz.addMethod("newLayer") = [](SpriteSite&) -> JSON::Value {
+      auto* spr = activeSprite();
+      auto* doc = activeDocument();
+      DocumentTx tx(doc);
+      doc::LayerImage* layer = doc->getApi(*tx.tx).newLayer(spr, "Layer");
+      tx.commit();
+      // upcast: methods are registered on the base Layer class.
+      return JSON::makeNative(wrapLayer(layer));
+    };
+
+    clazz.addMethod("newCel") = [](SpriteSite&, JSON::Value& layerVal, double frame,
+                                    JSON::Value& imageVal, JSON::Value& posVal) -> JSON::Value {
+      auto* doc = activeDocument();
+      if (!layerVal.isNative())
+        throw std::runtime_error{"newCel: layer expected"};
+      auto& [layerPtr, layerType] = layerVal.native();
+      doc::Layer* layer = (layerPtr && layerType == typeid(LayerHandle))
+                                ? resolveLayer(*static_cast<LayerHandle*>(layerPtr.get()))
+                                : nullptr;
+      auto* imgLayer = layer && layer->isImage() ? static_cast<doc::LayerImage*>(layer)
+                                                  : nullptr;
+      if (!imgLayer)
+        throw std::runtime_error{"newCel: image layer expected"};
+      doc::ImageRef imageRef;
+      if (imageVal.isNative()) {
+        auto& [imgPtr, imgType] = imageVal.native();
+        if (imgType == typeid(ImageSite)) {
+          auto* site = static_cast<ImageSite*>(imgPtr.get());
+          if (site->owned)
+            imageRef = site->owned; // transfer shared ownership
+          else if (site->image()) {
+            // copy the pixels; a deleted source cel would dangle the site.
+            imageRef = doc::ImageRef(doc::Image::createCopy(site->image()));
+          }
+        }
+      }
+      if (!imageRef)
+        throw std::runtime_error{"newCel: image expected"};
+      gfx::Point pos(0, 0);
+      if (posVal.isNative()) {
+        auto& [posPtr, posType] = posVal.native();
+        if (posType == typeid(gfx::Point))
+          pos = *static_cast<gfx::Point*>(posPtr.get());
+      } else if (posVal.isObject()) {
+        auto& obj = posVal.object();
+        auto ix = obj.find("x");
+        auto iy = obj.find("y");
+        if (ix != obj.end() && ix->second.isNumber())
+          pos.x = (int)ix->second.number();
+        if (iy != obj.end() && iy->second.isNumber())
+          pos.y = (int)iy->second.number();
+      }
+      DocumentTx tx(doc);
+      auto existing = imgLayer->cel((doc::frame_t)frame);
+      // background layers reuse the existing cel: clear, then copy pixels in.
+      // a second cel at the same frame breaks removeCel's frame lookup.
+      if (imgLayer->isBackground() && existing) {
+        doc->getApi(*tx.tx).clearCel(imgLayer, (doc::frame_t)frame);
+        tx.tx->execute(new app::cmd::CopyRegion(
+            existing->image(), imageRef.get(),
+            gfx::Region(gfx::Rect(0, 0, imageRef->width(), imageRef->height())),
+            pos, false));
+        tx.commit();
+        return JSON::makeNative(script_api::wrapCel(existing.get()));
+      }
+      // transparent layers: replace the existing cel object, if any
+      // (the whole swap stays one undo step inside the tx).
+      if (existing != nullptr)
+        doc->getApi(*tx.tx).clearCel(imgLayer, (doc::frame_t)frame);
+      auto cel = doc->getApi(*tx.tx).addCel(imgLayer, (doc::frame_t)frame, imageRef);
+      cel->setPosition(pos.x, pos.y);
+      tx.commit();
+      // id handle resolved on every access, never dangling.
+      return JSON::makeNative(script_api::wrapCel(cel.get()));
+    };
+
+    clazz.addMethod("deleteCel") = [](SpriteSite&, JSON::Value& celVal) -> JSON::Value {
+      auto* doc = activeDocument();
+      if (!celVal.isNative())
+        throw std::runtime_error{"deleteCel: cel expected"};
+      auto& [celPtr, celType] = celVal.native();
+      if (!celPtr || celType != typeid(CelHandle))
+        throw std::runtime_error{"deleteCel: cel expected"};
+      // id resolve: a deleted cel is a clean error, not a crash.
+      auto cel = script_api::resolveCelRef(
+          *static_cast<CelHandle*>(celPtr.get()));
+      DocumentTx tx(doc);
+      doc->getApi(*tx.tx).clearCel(cel);
+      tx.commit();
       return {};
     };
   }

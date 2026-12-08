@@ -7,6 +7,8 @@
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
+
+#include <cstdio>
 #endif
 
 #include "app/cmd/set_pixel.h"
@@ -29,18 +31,31 @@ SetPixel::SetPixel(Image* image, int x, int y, color_t color)
 
 void SetPixel::onExecute()
 {
+  // the image may be gone (see ClearImage guard).
+  if (!this->image()) {
+    fprintf(stderr, "[mp-guard] SetPixel SKIP\n");
+    return;
+  }
   this->image()->putPixel(m_pos.x, m_pos.y, m_newColor);
   this->image()->incrementVersion();
 }
 
 void SetPixel::onUndo()
 {
+  if (!this->image()) {
+    fprintf(stderr, "[mp-guard] SetPixel SKIP\n");
+    return;
+  }
   this->image()->putPixel(m_pos.x, m_pos.y, m_oldColor);
   this->image()->incrementVersion();
 }
 
 void SetPixel::onRedo()
 {
+  if (!this->image()) {
+    fprintf(stderr, "[mp-guard] SetPixel SKIP\n");
+    return;
+  }
   this->image()->putPixel(m_pos.x, m_pos.y, m_newColor);
   this->image()->incrementVersion();
 }

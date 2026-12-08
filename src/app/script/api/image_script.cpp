@@ -20,12 +20,14 @@
 #include "base/base64.h"
 #include "doc/cel.h"
 #include "doc/image.h"
+#include "gfx/point.h"
 #include "gfx/rect.h"
 #include "gfx/region.h"
 #include "she/surface.h"
 #include "she/system.h"
 #include "ui/manager.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -113,8 +115,156 @@ public:
   ImageExtension() {
     using namespace script_api;
     auto& clazz = addClass<void, ImageSite>("Image");
-    clazz.setConstructor() = []() -> std::shared_ptr<void> {
-      throw std::runtime_error{"Image cannot be constructed directly"};
+    clazz.setConstructor() = [](JSON::Value& wVal, JSON::Value& hVal,
+                                 JSON::Value& modeVal) -> std::shared_ptr<void> {
+      // Image(srcImage, bounds): cropped copy of a source image.
+      if (wVal.isNative()) {
+        auto& [ptr, type] = wVal.native();
+        if (type == typeid(ImageSite) && ptr) {
+          doc::Image* src = static_cast<ImageSite*>(ptr.get())->image();
+          gfx::Rect bounds(0, 0, src ? src->width() : 0, src ? src->height() : 0);
+          if (hVal.isNative()) {
+            auto& [bptr, btype] = hVal.native();
+            if (btype == typeid(gfx::Rect) && bptr)
+              bounds = *static_cast<gfx::Rect*>(bptr.get());
+          }
+          auto cropped = std::make_shared<ImageSite>();
+          cropped->owned = doc::ImageRef(doc::Image::create(
+              src ? src->pixelFormat() : doc::IMAGE_RGB, std::max(bounds.w, 1),
+              std::max(bounds.h, 1)));
+          if (src) {
+            for (int y = 0; y < bounds.h; ++y)
+              for (int x = 0; x < bounds.w; ++x)
+                cropped->owned->putPixel(x, y, src->getPixel(bounds.x + x, bounds.y + y));
+          }
+          return cropped;
+        }
+      }
+      int w = wVal.isNumber() ? (int)wVal.number() : 0;
+      int h = hVal.isNumber() ? (int)hVal.number() : 0;
+      doc::PixelFormat format = doc::IMAGE_RGB;
+      if (modeVal.isNumber()) {
+        int f = (int)modeVal.number();
+        if (f >= doc::IMAGE_RGB && f <= doc::IMAGE_BITMAP)
+          format = (doc::PixelFormat)f;
+      }
+      // 0x0 sizes clamp to 1x1; new images start cleared to transparent
+      // (uninitialized pixels would leak heap garbage into composites).
+      auto site = std::make_shared<ImageSite>();
+      site->owned = doc::ImageRef(doc::Image::create(format, std::max(w, 1), std::max(h, 1)));
+      doc::clear_image(site->owned.get(), 0);
+      return site;
+    };
+
+    clazz.addMethod("shrinkBounds") = [](ImageSite& site) -> JSON::Value {
+      auto& img = resolveImage(site);
+      int x0 = img.width(), y0 = img.height(), x1 = -1, y1 = -1;
+      for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+          doc::color_t p = img.getPixel(x, y);
+          bool empty = (img.pixelFormat() == doc::IMAGE_INDEXED) ? (p == 0)
+                       : (img.pixelFormat() == doc::IMAGE_GRAYSCALE)
+                         ? (doc::graya_getv(p) == 0 && doc::graya_geta(p) == 0)
+                         : (doc::rgba_geta(p) == 0);
+          if (!empty) {
+            x0 = std::min(x0, x);
+            y0 = std::min(y0, y);
+            x1 = std::max(x1, x);
+            y1 = std::max(y1, y);
+          }
+        }
+      }
+      if (x1 < 0)
+        return JSON::makeNative(std::make_shared<gfx::Rect>(gfx::Rect(0, 0, 0, 0)));
+      return JSON::makeNative(
+          std::make_shared<gfx::Rect>(gfx::Rect(x0, y0, x1 - x0 + 1, y1 - y0 + 1)));
+    };
+
+    clazz.addMethod("clone") = [](ImageSite& site) -> JSON::Value {
+      auto& img = resolveImage(site);
+      auto clone = std::make_shared<ImageSite>();
+      clone->owned = doc::ImageRef(doc::Image::createCopy(&img));
+      return JSON::makeNative(clone);
+    };
+
+    clazz.addMethod("drawPixel") = [](ImageSite& site, double x, double y,
+                                       JSON::Value& colorVal) -> JSON::Value {
+      auto& img = resolveImage(site);
+      if ((unsigned)x >= (unsigned)img.width() || (unsigned)y >= (unsigned)img.height())
+        return {};
+      const int px = (int)x, py = (int)y;
+      doc::color_t color = 0;
+      JSON::Value colorCopy = colorVal; // mutable copy (accessors mutate)
+      if (colorCopy.isNumber())
+        color = (doc::color_t)colorCopy.number();
+      else
+        color = colorToPixel(colorFromValue(colorCopy).color, img.pixelFormat());
+      if (auto cel = site.cel(); cel && cel->image()) {
+        // backed by a site: undoable, joins the script's transaction scope.
+        ImageWriteTx tx(imageCel(site));
+        tx.tx().execute(new app::cmd::SetPixel(&img, px, py, color));
+        tx.commit();
+        tx.document()->notifySpritePixelsModified(
+          cel->sprite(),
+          gfx::Region(gfx::Rect(px + cel->x(), py + cel->y(), 1, 1)),
+          cel->frame());
+      } else {
+        // detached (Image() ctor, clone()): no document, write directly.
+        img.putPixel(px, py, color);
+      }
+      return {};
+    };
+
+    clazz.addMethod("drawImage") = [](ImageSite& site, JSON::Value& srcVal, JSON::Value& xVal,
+                                       JSON::Value& yVal) -> JSON::Value {
+      auto& img = resolveImage(site);
+      doc::Image* src = nullptr;
+      if (srcVal.isNative()) {
+        auto& [ptr, type] = srcVal.native();
+        if (type == typeid(ImageSite) && ptr)
+          src = static_cast<ImageSite*>(ptr.get())->image();
+      }
+      if (!src)
+        throw std::runtime_error{"drawImage: source image expected"};
+      // position arrives as x/y numbers or a Point native; both forms occur in scripts.
+      int dx = 0, dy = 0;
+      if (xVal.isNative()) {
+        auto& [posPtr, posType] = xVal.native();
+        if (posType == typeid(gfx::Point) && posPtr) {
+          auto pos = *static_cast<gfx::Point*>(posPtr.get());
+          dx = pos.x;
+          dy = pos.y;
+        }
+      } else {
+        if (xVal.isNumber())
+          dx = (int)xVal.number();
+        if (yVal.isNumber())
+          dy = (int)yVal.number();
+      }
+      gfx::Rect srcRect = src->bounds();
+      gfx::Rect dstRect(dx, dy, srcRect.w, srcRect.h);
+      gfx::Rect clipped = dstRect.createIntersection(img.bounds());
+      if (clipped.w <= 0 || clipped.h <= 0)
+        return {};
+      srcRect = gfx::Rect(srcRect.x + (clipped.x - dstRect.x),
+                            srcRect.y + (clipped.y - dstRect.y), clipped.w, clipped.h);
+      if (auto cel = site.cel(); cel && cel->image()) {
+        ImageWriteTx tx(imageCel(site));
+        tx.tx().execute(new app::cmd::CopyRegion(&img, src, gfx::Region(srcRect),
+                                                  gfx::Point(clipped.x, clipped.y)));
+        tx.commit();
+        tx.document()->notifySpritePixelsModified(
+          cel->sprite(),
+          gfx::Region(gfx::Rect(clipped.x + cel->x(), clipped.y + cel->y(),
+                                 clipped.w, clipped.h)),
+          cel->frame());
+      } else {
+        for (int y = 0; y < clipped.h; ++y)
+          for (int x = 0; x < clipped.w; ++x)
+            img.putPixel(clipped.x + x, clipped.y + y,
+                         src->getPixel(srcRect.x + x, srcRect.y + y));
+      }
+      return {};
     };
 
     clazz.addGetter("width") = [](ImageSite& site) -> JSON::Value {
@@ -131,7 +281,12 @@ public:
     };
 
     clazz.addMethod("getPixel") = [](ImageSite& site, double x, double y) -> JSON::Value {
-      return (double)resolveImage(site).getPixel((int)x, (int)y);
+      auto& img = resolveImage(site);
+      // out of bounds reads back all bits set, like Aseprite (modes sample
+      // neighbor pixels past the canvas edge, e.g. Merge at the border).
+      if ((unsigned)x >= (unsigned)img.width() || (unsigned)y >= (unsigned)img.height())
+        return (double)0xffffffff;
+      return (double)img.getPixel((int)x, (int)y);
     };
 
     clazz.addMethod("putPixel") = [](ImageSite& site, double x, double y, double color) -> JSON::Value {

@@ -19,6 +19,7 @@
 #include "app/context.h"
 #include "app/context_access.h"
 #include "app/document_undo.h"
+#include "app/script/script_events.h"
 #include "app/modules/gui.h"
 #include "app/modules/palettes.h"
 #include "app/pref/preferences.h"
@@ -419,6 +420,10 @@ public:
         // Show selection edges
         m_docPref.show.selectionEdges(true);
       }
+
+      // Run pending script passes now, while the gesture transaction is
+      // still open, for one shared undo step instead of a new one.
+      ScriptEvents::flush(true);
 
       m_transaction.commit();
     }

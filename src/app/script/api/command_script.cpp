@@ -104,7 +104,9 @@ public:
     }
   }
 
-  std::string init(const std::string&, JSON::Value&) override {
+  std::string init(const std::string& language, JSON::Value&) override {
+    if (language != "js")
+      return "";
     return "globalThis.command = new Command();";
   }
 };

@@ -19,6 +19,7 @@
 #include "app/commands/commands.h"
 #include "app/commands/params.h"
 #include "app/console.h"
+#include "app/extension_manager.h"
 #include "app/gui_xml.h"
 #include "app/resource_finder.h"
 #include "app/tools/tool_box.h"
@@ -114,6 +115,10 @@ void AppMenus::clearIdentifiedWidgets() {
 }
 
 void AppMenus::rebuildScriptsList() {
+  // extensions first: (re)load new installs, refresh extension menu items.
+  // the script scan below trims only scan entries, never extension items.
+  ExtensionManager::loadAll();
+  ExtensionManager::rebuildMenus();
   m_scriptMenu.rebuildScriptsList(getById("script_list"));
 }
 

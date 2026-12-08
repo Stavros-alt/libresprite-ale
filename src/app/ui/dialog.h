@@ -16,6 +16,7 @@
 #include "script/value.h"
 #include "ui/base.h"
 #include "ui/grid.h"
+#include "ui/slider.h"
 #include "ui/ui.h"
 #include "ui/widget.h"
 #include "ui/window.h"
@@ -24,6 +25,10 @@ namespace ui {
 class Dialog : public ui::Window {
 public:
   Dialog() : ui::Window(ui::Window::WithTitleBar, "Script") {}
+
+  // the legacy script event bus belongs to imperative js dialogs. lua dialogs
+  // drive own callbacks; emitting here can tear down a live env.
+  void setRaiseScriptEvents(bool raise) { m_raiseScriptEvents = raise; }
 
   ~Dialog() {
     if (m_grid) {
@@ -45,8 +50,18 @@ public:
     if (!ui)
         return;
 
-    if(m_isInline && !m_children.empty()) m_children.back().push_back(ui);
-    else m_children.push_back({ui});
+    // row breaks mirror Aseprite dialogs: an explicit newrow(), a widget
+    // type change, or a separator starts a new row (else crowded rows squeeze sliders).
+    bool brk = !m_isInline || m_children.empty();
+    if (!brk && !m_children.back().empty()) {
+      ui::Widget* last = m_children.back().back();
+      auto lt = last->type();
+      auto nt = ui->type();
+      if (lt != nt || nt == ui::kSeparatorWidget)
+        brk = true;
+    }
+    if (brk) m_children.push_back({ui});
+    else m_children.back().push_back(ui);
 
     m_isInline = true;
   }
@@ -79,7 +94,12 @@ public:
       auto size = row.size();
       auto span = 1 + (maxColumns - row.size());
       for (size_t i = 0; i < size; ++i) {
-        m_grid->addChildInCell(row[i], span, 1, ui::HORIZONTAL | ui::VERTICAL);
+        // sliders get horizontal stretch but keep natural height, since a
+        // tall track and tiny thumb are hard to drag.
+        int align = dynamic_cast<ui::Slider*>(row[i])
+                        ? (ui::HORIZONTAL | ui::EXPANSIVE)
+                        : (ui::HORIZONTAL | ui::VERTICAL);
+        m_grid->addChildInCell(row[i], span, 1, align);
         span = 1;
       }
     }
@@ -90,6 +110,8 @@ public:
   }
 
     void onWindowResize() override {
+      if (!m_raiseScriptEvents)
+        return;
       script::Value event;
       event.push_back(id() + "_resize");
       event.push_back((double)size().w);
@@ -98,7 +120,7 @@ public:
     }
 
   void closeWindow(bool raiseEvent, bool notifyManager){
-    if (raiseEvent) {
+    if (raiseEvent && m_raiseScriptEvents) {
       script::Value event;
       event.push_back(id() + "_close");
       app::AppScripting::raiseEvent(m_scriptFileName, event);
@@ -109,6 +131,8 @@ public:
   }
 
 private:
+  // see setRaiseScriptEvents.
+  bool m_raiseScriptEvents = true;
   bool m_isInline = false;
   std::list<std::vector<ui::Widget*>> m_children;
   std::string m_scriptFileName = app::AppScripting::getFileName();

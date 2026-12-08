@@ -7,6 +7,8 @@
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
+
+#include <cstdio>
 #endif
 
 #include "app/cmd/flip_image.h"
@@ -37,6 +39,12 @@ void FlipImage::onUndo()
 void FlipImage::swap()
 {
   Image* image = this->image();
+
+  // the image may be gone (see ClearImage guard).
+  if (!image) {
+    fprintf(stderr, "[mp-guard] FlipImage::swap SKIP\n");
+    return;
+  }
 
   // Flip the portion of the bitmap.
   doc::algorithm::flip_image(image, m_bounds, m_flipType);

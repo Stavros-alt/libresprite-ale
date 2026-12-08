@@ -20,6 +20,14 @@ namespace app {
   class AppScripting {
   public:
     static bool evalFile(const std::string& fileName);
+    // runs an extension entry script's global init(plugin); lua only.
+    // false when the script failed to load or has no init.
+    static bool loadExtensionScript(const std::string& fileName,
+                                    script::Value& plugin);
+    // runs an extension entry script's global exit at unload; failures
+    // are console printed, never thrown.
+    static void unloadExtensionScript(const std::string& fileName,
+                                      script::Value& plugin);
     static void raiseEvent(const std::string& fileName, script::Value& event);
     static bool scanScript(const std::string& fullPath);
     static void clearEventHooks();

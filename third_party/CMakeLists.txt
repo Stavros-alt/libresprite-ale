@@ -10,6 +10,7 @@ endif(MSVC)
 add_subdirectory(simpleini)
 add_subdirectory(modp_b64)
 add_subdirectory(quickjs-amalgam)
+add_subdirectory(lua-5.4)
 add_subdirectory(delta)
 add_subdirectory(httplib)
 

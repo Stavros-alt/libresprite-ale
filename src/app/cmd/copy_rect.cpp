@@ -7,6 +7,8 @@
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
+
+#include <cstdio>
 #endif
 
 #include "app/cmd/copy_rect.h"
@@ -62,7 +64,13 @@ void CopyRect::swap()
   if (m_clip.size.w < 1 || m_clip.size.h < 1)
     return;
 
+  // the image may be gone (see ClearImage guard). Check before
+  // lineSize() also dereferences the image.
   Image* image = this->image();
+  if (!image) {
+    fprintf(stderr, "[mp-guard] CopyRect::swap SKIP\n");
+    return;
+  }
   int lineSize = this->lineSize();
   std::vector<uint8_t> tmp(lineSize);
 

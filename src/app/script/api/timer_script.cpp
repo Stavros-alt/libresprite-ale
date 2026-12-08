@@ -118,15 +118,23 @@ public:
       if (ret.isObject() && ret.object().contains("exception"))
         app::AppScripting::consolePrint(ret["exception"].string());
     }
-    if (timers.empty())
-      return std::chrono::milliseconds(0);
-    auto delta = timers.front().time - std::chrono::steady_clock::now();
-    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(delta);
-    return ms < std::chrono::milliseconds(1) ? std::chrono::milliseconds(1) : ms;
+    // next wake covers finite timers only; repeating timers would
+    // keep the headless pump running forever. the GUI ignores the return value.
+    for (auto& t : timers) {
+      if (t.repeating)
+        continue;
+      auto delta = t.time - std::chrono::steady_clock::now();
+      auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(delta);
+      return ms < std::chrono::milliseconds(1) ? std::chrono::milliseconds(1) : ms;
+    }
+    return std::chrono::milliseconds(0);
   }
 
   bool keepAlive() override {
-    return !timers.empty();
+    for (auto& t : timers)
+      if (!t.repeating)
+        return true;
+    return false;
   }
 };
 

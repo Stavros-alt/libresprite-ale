@@ -530,7 +530,7 @@
         <separator />
         <item command="Exit" text="E&amp;xit" />
       </menu>
-      <menu text="&amp;Edit">
+      <menu id="edit" text="&amp;Edit">
         <item command="KeyboardShortcuts" text="&amp;Keyboard Shortcuts..." />
         <item command="Options" text="Pre&amp;ferences..." />
         <separator />

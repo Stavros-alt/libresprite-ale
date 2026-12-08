@@ -7,6 +7,8 @@
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
+
+#include <cstdio>
 #endif
 
 #include "app/cmd/copy_region.h"
@@ -70,6 +72,13 @@ void CopyRegion::onRedo()
 void CopyRegion::swap()
 {
   Image* image = this->image();
+
+  // the image may be gone (replaced and dropped between execute
+  // and undo). Skip rather than crash (same guard as ClearImage).
+  if (!image) {
+      fprintf(stderr, "[mp-guard] CopyRegion::swap SKIP\n");
+      return;
+    }
 
   // Save current image region in "tmp" stream
   std::stringstream tmp;

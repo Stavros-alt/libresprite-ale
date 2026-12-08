@@ -11,6 +11,7 @@
 #include "config.h"
 #endif
 
+#include "app/extension_manager.h"
 #include "app/file/file.h"
 #include "app/file/file_format.h"
 #include "app/file/format_options.h"
@@ -53,6 +54,12 @@ bool ExtensionFormat::onLoad(FileOp* fop)
     return false;
 
   auto filename = fop->filename();
+
+  // script packages install into the user extensions dir; anything
+  // else keeps the legacy theme path below.
+  if (ExtensionManager::installPackage(filename))
+    return true;
+
   FileHandle handle(open_file_with_exception(filename, "rb"));
   Archive archive{handle.get()};
 

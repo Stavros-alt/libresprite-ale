@@ -15,6 +15,8 @@
 #include "delta/Shared.hpp"
 #include "app/app.h"
 #include "app/document.h"
+#include "app/extension_manager.h"
+#include "app/script/script_events.h"
 #include "app/file/script_codec_requests.h"
 #include "app/resource_finder.h"
 #include "app/script/app_scripting.h"
@@ -107,6 +109,9 @@ struct ScriptEnv {
   // holds one critical count (see enterTransaction()), so the same
   // re-run guard applies. Main thread only.
   std::vector<TransactionScope> transactionScopes;
+  // engine language for this env ("js" or "lua", picked from the file
+  // extension): boot scripts run per language via ext.init().
+  std::string language = "js";
 };
 
 // Canonical script path (the REPL env is "::") -> its environment.
@@ -193,6 +198,7 @@ void destroyEnv(std::map<std::string, ScriptEnv>::iterator it) {
         delete scope.transaction;
   it->second.transactionScopes.clear();
 
+  app::ScriptEvents::removeScriptListeners(it->first);
   for (auto& ext : it->second.extensions)
     ext->shutdown();
   it->second.eventHandler = JSON::Value{JSON::Special::Undefined};
@@ -208,8 +214,8 @@ void teardownEnvs() {
     destroyEnv(envs.begin());
 }
 
-// Registers ext's functions and classes on env's interpreter and runs
-// its boot script (if any).
+// registers ext's functions and classes on env's interpreter; boots run
+// after every extension is registered, so a boot may use any provider's classes.
 void addExtension(ScriptEnv& env, Extension& ext) {
   for (auto& [name, func] : ext.getFunctions())
     env.engine->addAPIFunction(name, func);
@@ -222,7 +228,11 @@ void addExtension(ScriptEnv& env, Extension& ext) {
       cls.addGetSet(name, getset.get, getset.set);
     }
   }
-  auto boot = ext.init("js", LS);
+}
+
+// runs ext's boot script (if any) for env's language.
+void runExtensionBoot(ScriptEnv& env, Extension& ext) {
+  auto boot = ext.init(env.language, LS);
   if (!boot.empty()) {
     try {
       env.engine->eval(boot, typeid(ext).name());
@@ -251,7 +261,11 @@ ScriptEnv& getEnv(const std::string& path) {
   // script's permission token.
   env.token = (path == "::") ? app::ScriptPermissions::kUnrestrictedToken
                              : app::ScriptPermissions::tokenFor(path);
-  env.engine = di::inject<Interpreter>("js");
+  // two engines: .lua scripts get the Lua 5.4 interpreter,
+  // everything else (including the "::" REPL) keeps QuickJS.
+  if (path.size() > 4 && path.compare(path.size() - 4, 4, ".lua") == 0)
+    env.language = "lua";
+  env.engine = di::inject<Interpreter>(env.language);
   env.engine->setToken(env.token);
 
   // Module search paths for bare import specifiers: the user's scripts
@@ -286,6 +300,8 @@ ScriptEnv& getEnv(const std::string& path) {
   env.extensions = di::injectAll<Extension>();
   for (auto& ext : env.extensions)
     addExtension(env, *ext);
+  for (auto& ext : env.extensions)
+    runExtensionBoot(env, *ext);
   return env;
 }
 
@@ -366,6 +382,11 @@ namespace app {
     // so their replies would never be delivered, and a FileOp worker
     // waiting on one would hold the process exit for the backstop.
     app::ScriptCodecRequests::cancelAll();
+    // let extensions exit (exit(plugin) + preferences save) while the
+    // envs still exist.
+    app::ExtensionManager::unloadAll();
+    // drop script event listeners (Lua callbacks die with the envs).
+    app::ScriptEvents::clearAll();
     // Destroy the envs (and any script-owned dialogs/widgets they hold) so
     // they don't outlive the ui::Manager.
     teardownEnvs();
@@ -373,7 +394,7 @@ namespace app {
 
   bool AppScripting::scanScript(const std::string& fullPath) {
     auto extension = base::string_to_lower(base::get_file_extension(fullPath));
-    if (extension != "js")
+    if (extension != "js" && extension != "lua")
       return false;
 
     std::ifstream file{fullPath};
@@ -450,11 +471,13 @@ namespace app {
       const bool midRun = runIt != envs.end() &&
         Interpreter::hasToken(runIt->second.token);
 
-      // Lazily load the script that owns this event (first-event load for
-      // ///listen scripts). Re-queue the event so the "init" event fired
-      // by evalFile is delivered before it (legacy load-then-fire order).
-      if (!midRun &&
-          loadedScripts.find(normPath) == loadedScripts.end()) {
+      // a live env is authoritative: no lazy loading, no teardown.
+      auto liveIt = envs.find(normPath);
+      if (liveIt != envs.end()) {
+        if (!midRun && loadedScripts.find(normPath) == loadedScripts.end())
+          loadedScripts.insert(normPath);
+      } else if (loadedScripts.find(normPath) == loadedScripts.end()) {
+        // lazily load the owning script on first use.
         if (AppScripting::evalFile(normPath)) {
           pendingEvents << [&](auto& q){ q.push_back(std::move(ev)); };
           continue;
@@ -534,11 +557,12 @@ namespace app {
     }
     auto source = std::string{std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>()};
 
-    // Backward-compat epilogue: a legacy `function onEvent` becomes the
-    // event handler unless the script already called setEventHandler.
-    // Appended (not prepended) so `let`/`const` declarations in the script
-    // are not shadowed, and `typeof onEvent` is safe at this point.
-    source += "\nif (typeof onEvent === \"function\") setEventHandler(onEvent, true);\n";
+    // backward compatible epilogue (JS only): a legacy `function onEvent`
+    // becomes the handler unless setEventHandler ran (appended, not prepended).
+    bool isLua = fileName.size() > 4 &&
+        fileName.compare(fileName.size() - 4, 4, ".lua") == 0;
+    if (!isLua)
+      source += "\nif (typeof onEvent === \"function\") setEventHandler(onEvent, true);\n";
 
     // Absolutize the entry path: it is the base for the entry module's
     // relative imports.
@@ -617,6 +641,59 @@ namespace app {
     return ok;
   }
 
+  // recomputes evalFile's env key (absolute + lexically normalized).
+  static std::string extensionEnvKey(const std::string& fileName) {
+    std::string absPath = fileName;
+    if (!std::filesystem::path(fileName).is_absolute())
+      absPath = (std::filesystem::current_path() / fileName).string();
+    return std::filesystem::path(absPath).lexically_normal().string();
+  }
+
+  bool AppScripting::loadExtensionScript(const std::string& fileName,
+                                        script::Value& plugin) {
+    // Aseprite extensions are Lua; JS has no init(plugin) protocol.
+    if (fileName.size() < 4 ||
+        fileName.compare(fileName.size() - 4, 4, ".lua") != 0)
+      return false;
+    if (!evalFile(fileName))
+      return false;
+    auto it = envs.find(extensionEnvKey(fileName));
+    if (it == envs.end())
+      return false;
+    ScriptEnv& env = it->second;
+    env.engine->addGlobalValue("__ext_plugin", plugin);
+    try {
+      // the entry chunk defines a global init(plugin), called with the
+      // plugin table when present (Lua chunks have no module scope).
+      env.engine->eval("if init ~= nil then init(__ext_plugin) end",
+                       fileName, Interpreter::EvalType::Script);
+      flushAfterEval();
+    } catch (const std::exception& e) {
+      routeToConsole(e.what());
+      return false;
+    }
+    return true;
+  }
+
+  void AppScripting::unloadExtensionScript(const std::string& fileName,
+                                         script::Value& plugin) {
+    auto it = envs.find(extensionEnvKey(fileName));
+    if (it == envs.end())
+      return; // env already torn down: nothing to exit or save
+    ScriptEnv& env = it->second;
+    try {
+      // read back the (possibly mutated) plugin table first, so the
+      // caller can persist preferences even when exit() throws.
+      plugin = env.engine->eval("return __ext_plugin",
+                                fileName, Interpreter::EvalType::Script);
+      env.engine->eval("if exit ~= nil then exit(__ext_plugin) end",
+                       fileName, Interpreter::EvalType::Script);
+      flushAfterEval();
+    } catch (const std::exception& e) {
+      routeToConsole(e.what());
+    }
+  }
+
   static bool ensurePermissions(const std::string& path, const std::set<std::string>& requested) {
     auto granted = ScriptPermissions::granted(path);
     std::set<std::string> missing;
@@ -661,6 +738,7 @@ namespace app {
     for (auto& [path, env] : envs)
       env.engine->tick();
     drainEventQueue();
+    app::ScriptEvents::flush();
     flushAfterEval();
     // Expire the in-flight script codec requests whose watchdog window
     // passed (a no-reply codec must not hang the open/save waiting for
@@ -708,6 +786,7 @@ namespace app {
       for (auto& [path, env] : envs)
         env.engine->tick();
       drainEventQueue();
+      app::ScriptEvents::flush();
       flushAfterEval();
       milliseconds nextWake{0};
       for (auto& [path, env] : envs) {

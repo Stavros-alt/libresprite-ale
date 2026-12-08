@@ -73,4 +73,12 @@ Command* CommandsModule::getCommandByName(const char* name)
   return NULL;
 }
 
+bool CommandsModule::registerCommand(Command* cmd)
+{
+  if (!cmd || getCommandByName(cmd->id().c_str()))
+    return false;
+  m_commands.push_back(cmd);
+  return true;
+}
+
 } // namespace app

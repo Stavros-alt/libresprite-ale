@@ -21,6 +21,7 @@
 #include "app/crash/data_recovery.h"
 #include "app/document_exporter.h"
 #include "app/document_undo.h"
+#include "app/extension_manager.h"
 #include "app/file/file.h"
 #include "app/file/file_formats_manager.h"
 #include "app/file_system.h"
@@ -224,6 +225,10 @@ void App::initialize(const AppOptions& options)
   // hooks, and the event is drained synchronously, so the handlers run
   // before the options processing below opens the CLI files.
   app::AppScripting::fireBootEvents();
+
+  // load installed script extensions (eval entry scripts + init(plugin)).
+  // idempotent: reruns only pick up new extensions. headless too.
+  app::ExtensionManager::loadAll();
 
   // Procress options
   LOG("Processing options...\n");
