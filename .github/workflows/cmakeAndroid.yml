@@ -45,6 +45,19 @@ jobs:
         cd ..
     - name: Setup Submodule
       run: git clone https://github.com/Stavros-alt/ls-android-deps.git android
+    - name: Setup ccache
+      run: |
+        sudo apt-get install -y ccache
+        echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
+        echo "CCACHE_MAXSIZE=3G" >> $GITHUB_ENV
+        echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> $GITHUB_ENV
+        ccache --zero-stats
+    - name: Cache ccache
+      uses: actions/cache@v6
+      with:
+        path: ~/.ccache
+        key: ccache-android-ndk27-v1
+        restore-keys: ccache-android-ndk27-
     - name: Build Application
       run: |
         cd android
