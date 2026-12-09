@@ -318,21 +318,14 @@ public:
     clazz.addGetter("bounds") = [](SelectionSite& site) -> JSON::Value {
       gfx::Rect b(0, 0, 0, 0);
       if (site.mask) {
-        if (site.mask->isEmpty())
-          return JSON::Value{JSON::Special::Null};
-        b = site.mask->bounds();
+        if (!site.mask->isEmpty())
+          b = site.mask->bounds();
       } else {
         auto* doc = activeDocument();
-        if (!doc->isMaskVisible())
-          return JSON::Value{JSON::Special::Null};
-        b = doc->mask()->bounds();
+        if (doc && doc->isMaskVisible() && !doc->mask()->isEmpty())
+          b = doc->mask()->bounds();
       }
-      return JSON::makeObject({
-        {"x", (double)b.x},
-        {"y", (double)b.y},
-        {"width", (double)b.w},
-        {"height", (double)b.h},
-      });
+      return JSON::makeNative(std::make_shared<gfx::Rect>(b));
     };
 
     clazz.addGetter("isEmpty") = [](SelectionSite& site) -> JSON::Value {

@@ -30,6 +30,7 @@
 #include "app/script/script_events.h"
 #include "app/script/script_permissions.h"
 #include "app/ui/editor/editor.h"
+#include "app/ui/timeline.h"
 #include "app/ui_context.h"
 #include "app/util/freetype_utils.h"
 #include "base/launcher.h"
@@ -172,7 +173,7 @@ public:
     };
 
     clazz.addGetter("apiVersion") = [](AppObject&) -> JSON::Value {
-      return 21.0;
+      return 22.0;
     };
 
     clazz.addGetter("events") = [](AppObject&) -> JSON::Value {
@@ -218,6 +219,69 @@ public:
     clazz.addMethod("refresh") = [](AppObject&) -> JSON::Value {
       ui::Manager::getDefault()->invalidate();
       return JSON::Value{JSON::Special::Undefined};
+    };
+
+    clazz.addMethod("transaction") = [](AppObject&, JSON::Value& a,
+                                          JSON::Value& b) -> JSON::Value {
+      JSON::Value* fn = nullptr;
+      if (a.isFunction())
+        fn = &a;
+      else if (b.isFunction())
+        fn = &b;
+      if (!fn)
+        throw std::runtime_error{"app.transaction: function expected"};
+      std::string key = app::AppScripting::enterTransaction();
+      bool commit = false;
+      try {
+        JSON::Array args;
+        JSON::Value ret = (*fn)(args);
+        if (ret.isObject()) {
+          auto& obj = ret.object();
+          auto it = obj.find("exception");
+          if (it != obj.end() && it->second.isString())
+            throw std::runtime_error{it->second.string()};
+        }
+        commit = true;
+        app::AppScripting::leaveTransaction(key, true);
+        return ret;
+      } catch (...) {
+        if (!commit)
+          app::AppScripting::leaveTransaction(key, false);
+        throw;
+      }
+    };
+
+    // timeline range cels, falling back to the active cel with no range.
+    clazz.addGetter("range") = [](AppObject&) -> JSON::Value {
+      auto cels = std::make_shared<JSON::Array>();
+      auto* timeline =
+          app::App::instance() ? app::App::instance()->timeline() : nullptr;
+      if (timeline) {
+        if (auto* doc = AppObject::activeDocument()) {
+          if (doc::Sprite* sprite = doc->sprite()) {
+            auto range = timeline->range();
+            if (range.enabled()) {
+              for (int i = (int)range.layerBegin(); i <= (int)range.layerEnd(); ++i) {
+                doc::Layer* layer = sprite->indexToLayer((doc::LayerIndex)i);
+                if (!layer)
+                  continue;
+                for (doc::frame_t f = range.frameBegin(); f <= range.frameEnd(); ++f) {
+                  if (std::shared_ptr<doc::Cel> cel = layer->cel(f))
+                    cels->push_back(JSON::makeNative(script_api::wrapCel(cel.get())));
+                }
+              }
+            }
+          }
+        }
+      }
+      if (cels->empty() && app::current_editor) {
+        auto site = app::current_editor->getSite();
+        if (site.cel())
+          cels->push_back(
+              JSON::makeNative(script_api::wrapCel(const_cast<doc::Cel*>(site.cel().get()))));
+      }
+      return JSON::makeObject(
+          {{"cels", JSON::Value{cels}}, {"isEmpty", cels->empty()}});
     };
 
     clazz.addGetter("version") = [](AppObject&) -> JSON::Value {

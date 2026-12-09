@@ -88,6 +88,10 @@ void AppMenus::reload()
   KeyboardShortcuts::instance()->clear();
   KeyboardShortcuts::instance()->importFile(xmlKey, KeySource::Original);
 
+  // extension keys layer between the defaults and the user file,
+  // so user customizations win conflicts.
+  ExtensionManager::loadShortcutContributions();
+
   // Load user settings
   {
     ResourceFinder rf;

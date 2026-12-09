@@ -18,6 +18,7 @@
 #include "app/script/app_scripting.h"
 #include "app/task_manager.h"
 #include "app/ui/app_menuitem.h"
+#include "app/ui/keyboard_shortcuts.h"
 #include "app/app_menus.h"
 #include "base/file_handle.h"
 #include "base/fs.h"
@@ -40,6 +41,7 @@ struct PendingCommand {
   std::string id;
   std::string title;
   std::string group;
+  bool separator = false;
 };
 
 struct LoadedExtension {
@@ -49,6 +51,7 @@ struct LoadedExtension {
   JSON::Value prefs;         // preferences table (plain JSON object)
   JSON::Value plugin;        // plugin table handed to init()
   std::vector<PendingCommand> commands;
+  std::vector<std::string> keyFiles; // contributed .aseprite-keys paths
   std::vector<ui::Widget*> menuItems; // owned by the menus until removed
 };
 
@@ -270,6 +273,37 @@ void ExtensionManager::loadAll() {
             return ret;
           });
       pobj["newCommand"] = JSON::FunctionRef{newCommandFn};
+      // menu groups only scope placement (first group token names the
+      // menu); the commands land in the parent menu either way.
+      auto menuGroupFn = std::make_shared<JSON::Function>(
+          [](const JSON::Array&) -> JSON::Value {
+            return JSON::Value{JSON::Special::Undefined};
+          });
+      pobj["newMenuGroup"] = JSON::FunctionRef{menuGroupFn};
+      auto menuSeparatorFn = std::make_shared<JSON::Function>(
+          [name](const JSON::Array& args) -> JSON::Value {
+            LoadedExtension* ext = findLoaded(name);
+            JSON::Value ret{JSON::Special::Undefined};
+            if (!ext || args.empty())
+              return ret;
+            std::string group;
+            for (auto& arg : args) {
+              JSON::Value candidate = arg; // mutable copy (accessors mutate)
+              if (!candidate.isObject())
+                continue;
+              auto& cobj = candidate.object();
+              auto it = cobj.find("group");
+              if (it != cobj.end() && it->second.isString()) {
+                group = it->second.string();
+                break;
+              }
+            }
+            if (group.empty())
+              return ret;
+            ext->commands.push_back({"", "", group, true});
+            return ret;
+          });
+      pobj["newMenuSeparator"] = JSON::FunctionRef{menuSeparatorFn};
       ext.plugin = plugin;
     }
 
@@ -294,11 +328,37 @@ void ExtensionManager::loadAll() {
       }
     }
 
+    // key files load later, after the shortcuts table exists,
+    // so a clear cannot wipe them.
+    auto keysIt = contribIt->second.object().find("keys");
+    if (keysIt != contribIt->second.object().end() && keysIt->second.isArray()) {
+      for (auto& keyVal : keysIt->second.array()) {
+        if (!keyVal.isObject())
+          continue;
+        auto& kobj = keyVal.object();
+        auto pathIt = kobj.find("path");
+        if (pathIt == kobj.end() || !pathIt->second.isString())
+          continue;
+        std::string keyFile = joinScriptPath(self->dir, pathIt->second.string());
+        if (base::is_file(keyFile))
+          self->keyFiles.push_back(keyFile);
+      }
+    }
+
     // drop extensions whose entry scripts all failed: nothing registered.
     if (self->entryScript.empty() && self->commands.empty()) {
       loaded().pop_back();
     }
   }
+}
+
+void ExtensionManager::loadShortcutContributions() {
+  auto* shortcuts = app::KeyboardShortcuts::instance();
+  if (!shortcuts)
+    return;
+  for (auto& ext : loaded())
+    for (auto& keyFile : ext.keyFiles)
+      shortcuts->importFile(keyFile, app::KeySource::UserDefined);
 }
 
 void ExtensionManager::rebuildMenus() {
@@ -315,9 +375,12 @@ void ExtensionManager::rebuildMenus() {
     ext.menuItems.clear();
 
     for (auto& pending : ext.commands) {
-      Command* cmd = CommandsModule::instance()->getCommandByName(pending.id.c_str());
-      if (!cmd)
-        continue;
+      Command* cmd = nullptr;
+      if (!pending.separator) {
+        cmd = CommandsModule::instance()->getCommandByName(pending.id.c_str());
+        if (!cmd)
+          continue;
+      }
       ui::Menu* target = nullptr;
       // Aseprite menu groups are "<menu>_<section>": the first token
       // names the top level menu (ids defined in data/gui.xml).
@@ -330,7 +393,9 @@ void ExtensionManager::rebuildMenus() {
         target = menus->template getById<ui::Menu>("script_list");
       if (!target)
         continue;
-      auto* item = new AppMenuItem(pending.title.c_str(), cmd, Params());
+      ui::Widget* item = pending.separator
+          ? static_cast<ui::Widget*>(new ui::MenuSeparator)
+          : static_cast<ui::Widget*>(new AppMenuItem(pending.title.c_str(), cmd, Params()));
       // in script_list, insert before the trailing separator so the
       // script scanner trimming from the back never touches extension items.
       auto& children = target->children();

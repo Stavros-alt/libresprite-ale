@@ -279,6 +279,9 @@ public:
     clazz.addGetter("format") = [](ImageSite& site) -> JSON::Value {
       return (double)resolveImage(site).pixelFormat();
     };
+    clazz.addGetter("colorMode") = [](ImageSite& site) -> JSON::Value {
+      return (double)resolveImage(site).pixelFormat();
+    };
 
     clazz.addMethod("getPixel") = [](ImageSite& site, double x, double y) -> JSON::Value {
       auto& img = resolveImage(site);

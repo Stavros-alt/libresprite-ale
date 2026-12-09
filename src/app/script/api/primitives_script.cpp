@@ -330,6 +330,22 @@ public:
     point.addSetter("y") = [](gfx::Point& self, JSON::Value& v) {
       self.y = (int)v.number();
     };
+    point.addMethod("__add") = [](gfx::Point& self, JSON::Value& other) -> JSON::Value {
+      int x = 0, y = 0;
+      if (other.isNative()) {
+        auto& [ptr, type] = other.native();
+        if (type == typeid(gfx::Point) && ptr) {
+          auto pos = *static_cast<gfx::Point*>(ptr.get());
+          x = pos.x;
+          y = pos.y;
+        }
+      } else if (other.isObject()) {
+        auto& obj = other.object();
+        x = (int)numField(obj, "x", 0);
+        y = (int)numField(obj, "y", 0);
+      }
+      return JSON::makeNative(std::make_shared<gfx::Point>(self.x + x, self.y + y));
+    };
 
     auto& rect = addClass<void, gfx::Rect>("Rectangle");
     rect.setConstructor() = [](JSON::Value& a, JSON::Value& b, JSON::Value& c,
@@ -399,6 +415,39 @@ public:
                       (int)numField(obj, "width", 0), (int)numField(obj, "height", 0));
       }
       return JSON::makeNative(std::make_shared<gfx::Rect>(self.createIntersection(o)));
+    };
+    rect.addGetter("origin") = [](gfx::Rect& self) -> JSON::Value {
+      return JSON::makeNative(std::make_shared<gfx::Point>(self.x, self.y));
+    };
+    rect.addMethod("contains") = [](gfx::Rect& self, JSON::Value& a,
+                                      JSON::Value& b) -> JSON::Value {
+      if (a.isNumber() && b.isNumber())
+        return self.contains((int)a.number(), (int)b.number());
+      gfx::Rect o = self;
+      JSON::Value* rectVal = a.isNative() || a.isObject() ? &a : &b;
+      if (rectVal->isNative()) {
+        auto& [ptr, type] = rectVal->native();
+        if (type == typeid(gfx::Rect) && ptr)
+          o = *static_cast<gfx::Rect*>(ptr.get());
+      } else if (rectVal->isObject()) {
+        auto& obj = rectVal->object();
+        o = gfx::Rect((int)numField(obj, "x", 0), (int)numField(obj, "y", 0),
+                      (int)numField(obj, "width", 0), (int)numField(obj, "height", 0));
+      }
+      return self.contains(o);
+    };
+    rect.addMethod("intersects") = [](gfx::Rect& self, JSON::Value& other) -> JSON::Value {
+      gfx::Rect o = self;
+      if (other.isNative()) {
+        auto& [ptr, type] = other.native();
+        if (type == typeid(gfx::Rect) && ptr)
+          o = *static_cast<gfx::Rect*>(ptr.get());
+      } else if (other.isObject()) {
+        auto& obj = other.object();
+        o = gfx::Rect((int)numField(obj, "x", 0), (int)numField(obj, "y", 0),
+                      (int)numField(obj, "width", 0), (int)numField(obj, "height", 0));
+      }
+      return self.intersects(o);
     };
   }
 };

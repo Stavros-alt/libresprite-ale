@@ -671,7 +671,11 @@ void LuaInterpreter::LuaClassDef::publish() {
     lua_pushlightuserdata(L, this);
     lua_pushstring(L, mname.c_str());
     lua_pushcclosure(L, &LuaInterpreter::methodEntry, 2);
-    lua_setfield(L, -2, mname.c_str());
+    // dunder methods are metamethods: same (self, ...) calling convention.
+    if (mname.size() > 2 && mname[0] == '_' && mname[1] == '_')
+      lua_setfield(L, -3, mname.c_str());
+    else
+      lua_setfield(L, -2, mname.c_str());
   }
   lua_pop(L, 2);
 }

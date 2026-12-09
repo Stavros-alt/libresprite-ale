@@ -19,6 +19,9 @@ public:
   static void loadAll();
   // refresh menu items for loaded extensions (call after menus exist).
   static void rebuildMenus();
+  // reimports contributed .aseprite-keys after a shortcuts clear.
+  // runs between the defaults and the user file, so user keys win.
+  static void loadShortcutContributions();
   // exit(plugin) + save preferences for every loaded extension.
   static void unloadAll();
 
