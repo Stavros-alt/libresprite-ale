@@ -214,12 +214,13 @@ void SkinTheme::onRegenerate()
   // Then we load the selected theme to redefine default theme parts.
   if (pref.theme.selected.defaultValue() != pref.theme.selected()) {
     auto skinId = pref.theme.selected();
+    loadSheet(pref.theme.selected.defaultValue());
+    loadXml(pref.theme.selected.defaultValue());
     try {
       loadSheet(skinId);
     } catch (const base::Exception&) {
       loadSheet(pref.theme.selected.defaultValue());
     }
-    loadXml(pref.theme.selected.defaultValue());
     try { loadXml(skinId); } catch (const base::Exception&) {}
   } else {
     loadSheet(pref.theme.selected.defaultValue());
@@ -332,6 +333,16 @@ void SkinTheme::loadXml(const std::string& skinId)
   }
 }
 
+static std::string attrOrEmpty(tinyxml2::XMLElement* el, const char* name) {
+  const char* value = el->Attribute(name);
+  return value ? value : "";
+}
+
+static int attrIntOrZero(tinyxml2::XMLElement* el, const char* name) {
+  const char* value = el->Attribute(name);
+  return value ? (int)strtol(value, NULL, 10) : 0;
+}
+
 void SkinTheme::loadThemeXml(const std::string& filename) {
   XmlDocumentRef doc = open_xml(filename);
   tinyxml2::XMLHandle handle(doc.get());
@@ -347,23 +358,35 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
     std::unordered_map<std::string, std::shared_ptr<she::Font>> known;
     if (!m_defaultFont)
       loadFonts(pref.theme.selected.defaultValue());
-    if (m_defaultFont)
+    auto loadSheetFont = [&](const char* file) {
+      ResourceFinder rf;
+      rf.includeDataDir(file);
+      if (!rf.findFirst())
+        return std::shared_ptr<she::Font>{};
+      return loadFont({rf.filename()}, 8);
+    };
+    if (auto f = loadSheetFont("fonts/ase1.pcx"))
+      known["Aseprite"] = f;
+    else if (m_defaultFont)
       known["Aseprite"] = m_defaultFont;
-    if (m_miniFont)
+    if (auto f = loadSheetFont("fonts/anipro_variable.pcx"))
+      known["Aseprite Mini"] = f;
+    else if (m_miniFont)
       known["Aseprite Mini"] = m_miniFont;
 
     for (;xmlDim; xmlDim = xmlDim->NextSiblingElement()) {
       std::string id = xmlDim->Attribute("id");
-      std::string file = xmlDim->Attribute("file", "");
-      std::string name = xmlDim->Attribute("name", "");
-      std::string fontattr = xmlDim->Attribute("font", "");
+      std::string file = attrOrEmpty(xmlDim, "file");
+      std::string name = attrOrEmpty(xmlDim, "name");
+      std::string fontattr = attrOrEmpty(xmlDim, "font");
       std::string user;
       std::shared_ptr<she::Font> font{};
       auto it = known.find(fontattr);
       if (it != known.end()) {
         font = it->second;
       } else if (!file.empty()) {
-        uint32_t size = strtol(xmlDim->Attribute("size", "8"), NULL, 10);
+        const char* sizeAttr = xmlDim->Attribute("size");
+        uint32_t size = sizeAttr ? strtol(sizeAttr, NULL, 10) : 8;
         font = loadFont({file}, size);
         if (!font) {
           std::cerr << "Could not load font " << file << std::endl;
@@ -390,8 +413,9 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
       .FirstChildElement("dimensions")
       .FirstChildElement("dim").ToElement();
     while (xmlDim) {
-      std::string id = xmlDim->Attribute("id");
-      uint32_t value = strtol(xmlDim->Attribute("value"), NULL, 10);
+      std::string id = attrOrEmpty(xmlDim, "id");
+      const char* valueAttr = xmlDim->Attribute("value");
+      uint32_t value = valueAttr ? strtol(valueAttr, NULL, 10) : 0;
 
       LOG("Loading dimension '%s'...\n", id.c_str());
 
@@ -402,23 +426,24 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
 
   // Load colors
   {
-    m_colors_by_id.clear();
-
     tinyxml2::XMLElement* xmlColor = handle
       .FirstChildElement("theme")
       .FirstChildElement("colors")
       .FirstChildElement("color").ToElement();
     while (xmlColor) {
-      std::string id = xmlColor->Attribute("id");
-      uint32_t value = strtol(xmlColor->Attribute("value")+1, NULL, 16);
-      gfx::Color color = gfx::rgba(
-        (value & 0xff0000) >> 16,
-        (value & 0xff00) >> 8,
-        (value & 0xff));
+      std::string id = attrOrEmpty(xmlColor, "id");
+      const char* valueAttr = xmlColor->Attribute("value");
+      if (valueAttr) {
+        uint32_t value = strtol(valueAttr + 1, NULL, 16);
+        gfx::Color color = gfx::rgba(
+          (value & 0xff0000) >> 16,
+          (value & 0xff00) >> 8,
+          (value & 0xff));
 
-      LOG("Loading color '%s'...\n", id.c_str());
+        LOG("Loading color '%s'...\n", id.c_str());
 
-      m_colors_by_id[id] = color;
+        m_colors_by_id[id] = color;
+      }
       xmlColor = xmlColor->NextSiblingElement();
     }
   }
@@ -438,12 +463,12 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
       if (id.substr(0, cursor_prefix.size()) == cursor_prefix) {
           id = id.substr(cursor_prefix.size());
 
-          int x = strtol(xmlPart->Attribute("x"), NULL, 10);
-          int y = strtol(xmlPart->Attribute("y"), NULL, 10);
-          int w = strtol(xmlPart->Attribute("w"), NULL, 10);
-          int h = strtol(xmlPart->Attribute("h"), NULL, 10);
-          int focusx = strtol(xmlPart->Attribute("focusx"), NULL, 10);
-          int focusy = strtol(xmlPart->Attribute("focusy"), NULL, 10);
+          int x = attrIntOrZero(xmlPart, "x");
+          int y = attrIntOrZero(xmlPart, "y");
+          int w = attrIntOrZero(xmlPart, "w");
+          int h = attrIntOrZero(xmlPart, "h");
+          int focusx = attrIntOrZero(xmlPart, "focusx");
+          int focusy = attrIntOrZero(xmlPart, "focusy");
           int c;
 
           LOG("Loading cursor '%s'...\n", id.c_str());
@@ -465,18 +490,18 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
       } else if (id.substr(0, tool_prefix.size()) == tool_prefix) {
           id = id.substr(cursor_prefix.size());
 
-          int x = strtol(xmlPart->Attribute("x"), NULL, 10);
-          int y = strtol(xmlPart->Attribute("y"), NULL, 10);
-          int w = strtol(xmlPart->Attribute("w"), NULL, 10);
-          int h = strtol(xmlPart->Attribute("h"), NULL, 10);
+          int x = attrIntOrZero(xmlPart, "x");
+          int y = attrIntOrZero(xmlPart, "y");
+          int w = attrIntOrZero(xmlPart, "w");
+          int h = attrIntOrZero(xmlPart, "h");
 
           LOG("Loading tool icon '%s'...\n", id.c_str());
 
           // Crop the tool-icon from the sheet
           m_toolicon[id] = sliceSheet(m_toolicon[id], gfx::Rect(x, y, w, h));
       } else {
-          int x = strtol(xmlPart->Attribute("x"), NULL, 10);
-          int y = strtol(xmlPart->Attribute("y"), NULL, 10);
+          int x = attrIntOrZero(xmlPart, "x");
+          int y = attrIntOrZero(xmlPart, "y");
           int w = xmlPart->Attribute("w") ? strtol(xmlPart->Attribute("w"), NULL, 10): 0;
           int h = xmlPart->Attribute("h") ? strtol(xmlPart->Attribute("h"), NULL, 10): 0;
 
@@ -505,6 +530,7 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
               part->setBitmap(5, sliceSheet(part->bitmap(5), gfx::Rect(x+w1, y+h1+h2, w2, h3))); // S
               part->setBitmap(6, sliceSheet(part->bitmap(6), gfx::Rect(x, y+h1+h2, w1, h3))); // SW
               part->setBitmap(7, sliceSheet(part->bitmap(7), gfx::Rect(x, y+h1, w1, h2))); // W
+              part->setBitmap(8, sliceSheet(part->bitmap(8), gfx::Rect(x+w1, y+h1, w2, h2))); // C
           }
       }
     }
@@ -513,7 +539,7 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
   // Load styles
   {
     tinyxml2::XMLElement* xmlStyle = handle
-      .FirstChildElement("skin")
+      .FirstChildElement("theme")
       .FirstChildElement("styles")
       .FirstChildElement("style").ToElement();
     while (xmlStyle) {
@@ -525,12 +551,22 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
       if (base_id)
         base = m_stylesheet.getCssStyle(base_id);
 
+      if (!style_id) {
+        xmlStyle = xmlStyle->NextSiblingElement();
+        continue;
+      }
+
       css::Style* style = new css::Style(style_id, base);
-      m_stylesheet.addCssStyle(style);
+      int ruleCount = 0;
 
       tinyxml2::XMLElement* xmlRule = xmlStyle->FirstChildElement();
       while (xmlRule) {
         const std::string ruleName = xmlRule->Value();
+
+        if (xmlRule->Attribute("state")) {
+          xmlRule = xmlRule->NextSiblingElement();
+          continue;
+        }
 
         LOG("- Rule '%s' for '%s'\n", ruleName.c_str(), style_id);
 
@@ -545,11 +581,17 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
         const char* valign = xmlRule->Attribute("valign");
         const char* wordwrap = xmlRule->Attribute("wordwrap");
         if (halign) {
-          if (strcmp(halign, "left") == 0) align |= LEFT;
-          else if (strcmp(halign, "right") == 0) align |= RIGHT;
-          else if (strcmp(halign, "center") == 0) align |= CENTER;
+          // themes may combine both axes in one align value
+          std::string alignStr = halign;
+          if (alignStr.find("left") != std::string::npos) align |= LEFT;
+          else if (alignStr.find("right") != std::string::npos) align |= RIGHT;
+          else if (alignStr.find("center") != std::string::npos) align |= CENTER;
+          if (alignStr.find("middle") != std::string::npos) align |= MIDDLE;
+          else if (alignStr.find("bottom") != std::string::npos) align |= BOTTOM;
+          else if (alignStr.find("top") != std::string::npos) align |= TOP;
         }
         if (valign) {
+          align &= ~(TOP | MIDDLE | BOTTOM);
           if (strcmp(valign, "top") == 0) align |= TOP;
           else if (strcmp(valign, "bottom") == 0) align |= BOTTOM;
           else if (strcmp(valign, "middle") == 0) align |= MIDDLE;
@@ -558,13 +600,25 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
           align |= WORDWRAP;
 
         if (ruleName == "background") {
+          ruleCount++;
           const char* repeat_id = xmlRule->Attribute("repeat");
 
           if (color_id) (*style)[StyleSheet::backgroundColorRule()] = value_or_none(color_id);
           if (part_id) (*style)[StyleSheet::backgroundPartRule()] = value_or_none(part_id);
           if (repeat_id) (*style)[StyleSheet::backgroundRepeatRule()] = value_or_none(repeat_id);
+          else if (part_id) {
+            auto pit = m_parts_by_id.find(part_id);
+            if (pit != m_parts_by_id.end() && pit->second && pit->second->countBitmaps() == 1) {
+              she::Surface* bmp = pit->second->bitmap(0);
+              if (bmp && bmp->width() > bmp->height())
+                (*style)[StyleSheet::backgroundRepeatRule()] = value_or_none("repeat-x");
+              else if (bmp && bmp->height() > bmp->width())
+                (*style)[StyleSheet::backgroundRepeatRule()] = value_or_none("repeat-y");
+            }
+          }
         }
         else if (ruleName == "icon") {
+          ruleCount++;
           if (align) (*style)[StyleSheet::iconAlignRule()] = css::Value(align);
           if (part_id) (*style)[StyleSheet::iconPartRule()] = css::Value(part_id);
 
@@ -575,6 +629,7 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
           if (y) (*style)[StyleSheet::iconYRule()] = css::Value(strtol(y, NULL, 10));
         }
         else if (ruleName == "text") {
+          ruleCount++;
           if (color_id) (*style)[StyleSheet::textColorRule()] = css::Value(color_id);
           if (align) (*style)[StyleSheet::textAlignRule()] = css::Value(align);
 
@@ -582,6 +637,15 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
           const char* t = xmlRule->Attribute("padding-top");
           const char* r = xmlRule->Attribute("padding-right");
           const char* b = xmlRule->Attribute("padding-bottom");
+
+          if (!l) l = xmlRule->Attribute("x");
+          if (!t) t = xmlRule->Attribute("y");
+
+          const char* styleBorder = xmlStyle->Attribute("border");
+          if (!l) l = styleBorder;
+          if (!t) t = styleBorder;
+          if (!r) r = styleBorder;
+          if (!b) b = styleBorder;
 
           if (l) (*style)[StyleSheet::paddingLeftRule()] = css::Value(strtol(l, NULL, 10));
           if (t) (*style)[StyleSheet::paddingTopRule()] = css::Value(strtol(t, NULL, 10));
@@ -591,6 +655,12 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
 
         xmlRule = xmlRule->NextSiblingElement();
       }
+
+      // an empty theme style must not shadow the default one
+      if (ruleCount > 0)
+        m_stylesheet.addCssStyle(style);
+      else
+        delete style;
 
       xmlStyle = xmlStyle->NextSiblingElement();
     }
@@ -745,6 +815,7 @@ void SkinTheme::loadSkinXml(const std::string& filename) {
         part->setBitmap(5, sliceSheet(part->bitmap(5), gfx::Rect(x+w1, y+h1+h2, w2, h3))); // S
         part->setBitmap(6, sliceSheet(part->bitmap(6), gfx::Rect(x, y+h1+h2, w1, h3))); // SW
         part->setBitmap(7, sliceSheet(part->bitmap(7), gfx::Rect(x, y+h1, w1, h2))); // W
+        part->setBitmap(8, sliceSheet(part->bitmap(8), gfx::Rect(x+w1, y+h1, w2, h2))); // C
       }
 
       xmlPart = xmlPart->NextSiblingElement();
@@ -1536,7 +1607,13 @@ void SkinTheme::paintSplitter(PaintEvent& ev)
 {
   Graphics* g = ev.graphics();
 
-  g->fillRect(colors.splitterNormalFace(), g->getClipBounds());
+  if (m_stylesheet.getCssStyle("splitter")) {
+    Widget* widget = static_cast<Widget*>(ev.getSource());
+    getStyle("splitter")->paint(g, widget->clientBounds(), NULL, Style::State());
+  }
+  else {
+    g->fillRect(colors.splitterNormalFace(), g->getClipBounds());
+  }
 }
 
 void SkinTheme::paintRadioButton(PaintEvent& ev)
@@ -1950,9 +2027,34 @@ void SkinTheme::paintWindow(PaintEvent& ev)
     // window frame
     if (window->hasText()) {
       styles.window()->paint(g, pos, NULL, Style::State());
+      int titleY = pos.y + 3*guiscale();
+      int titleHeight = window->textHeight();
+      if (SkinPartPtr winPart = parts.window()) {
+        if (she::Surface* n = winPart->bitmapN()) {
+          gfx::Color bandColor = colors.windowTitlebarFace();
+          int firstRow = -1, lastRow = -1;
+          {
+            she::SurfaceLock lock(n);
+            for (int y = 0; y < n->height(); ++y) {
+              for (int x = 0; x < n->width(); ++x) {
+                if (n->getPixel(x, y) == bandColor) {
+                  if (firstRow < 0)
+                    firstRow = y;
+                  lastRow = y;
+                  break;
+                }
+              }
+            }
+          }
+          if (firstRow >= 0) {
+            titleY = pos.y + firstRow;
+            titleHeight = MAX(titleHeight, lastRow - firstRow + 1);
+          }
+        }
+      }
       styles.windowTitle()->paint(g,
-        gfx::Rect(cpos.x, pos.y+3*guiscale(), cpos.w, // TODO this hard-coded 3 should be configurable in skin.xml
-          window->textHeight()),
+        gfx::Rect(cpos.x, titleY, cpos.w, // TODO this hard-coded 3 should be configurable in skin.xml
+          titleHeight),
         window->text().c_str(), Style::State());
     }
     // menubox
@@ -2252,17 +2354,28 @@ void SkinTheme::drawRect(ui::Graphics* g, const gfx::Rect& rc, SkinPart* skinPar
     skinPart->bitmap(7));
 
   // Center
-  if (!is_transparent(bg)) {
-    gfx::Rect inside = rc;
-    inside.shrink(Border(
-        skinPart->bitmap(7)->width(),
-        skinPart->bitmap(1)->height(),
-        skinPart->bitmap(3)->width(),
-        skinPart->bitmap(5)->height()));
+  gfx::Rect inside = rc;
+  inside.shrink(Border(
+      skinPart->bitmap(7)->width(),
+      skinPart->bitmap(1)->height(),
+      skinPart->bitmap(3)->width(),
+      skinPart->bitmap(5)->height()));
 
+  if (!is_transparent(bg)) {
     IntersectClip clip(g, inside);
     if (clip)
       g->fillRect(bg, inside);
+  }
+  if (she::Surface* center = skinPart->bitmap(8)) {
+    if (center->width() > 0 && center->height() > 0) {
+      IntersectClip clip(g, inside);
+      if (clip) {
+        for (int y = inside.y; y < inside.y2(); y += center->height()) {
+          for (int x = inside.x; x < inside.x2(); x += center->width())
+            g->drawRgbaSurface(center, x, y);
+        }
+      }
+    }
   }
 }
 
@@ -2364,7 +2477,8 @@ std::shared_ptr<she::Font> SkinTheme::loadFont(const std::vector<std::string>& f
   std::vector<std::pair<std::string, std::string>> candidates;
 
   for (auto& themeFont : fonts) {
-    bool isTrueType = base::get_file_extension(themeFont) != "png";
+    bool isTrueType = base::get_file_extension(themeFont) != "png" &&
+                      base::get_file_extension(themeFont) != "pcx";
     if (isTrueType) {
       if (auto f = she::instance()->loadTrueTypeFont(themeFont.c_str(), size * guiscale())) {
         f->setAntialias(true);

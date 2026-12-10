@@ -24,6 +24,7 @@ Clone with submodules. Third party code ships in tree, including Lua 5.4, so no 
 | :--- | :--- |
 | Magic Pencil 2.0.5 | works |
 | Center Image 2.2.0 | works |
+| Aseprite 95 Theme 2.2 | works |
 
 ## scope
 

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <set>
+
 #ifdef _WIN32
   #include "she/win/native_dialogs.h"
 #elif defined(__APPLE__)
@@ -64,6 +66,33 @@ public:
     if (sheet) {
       sheet->applyScale(scale);
       font = SpriteSheetFont::fromSurface(sheet);
+      if (font) {
+        // clear key and pcx transparent colors or glyphs paint as solid blocks
+        SurfaceLock lock(sheet);
+        gfx::Color keyColor = sheet->getPixel(0, 0);
+        std::set<gfx::Color> colors;
+        for (int y = 0; y < sheet->height(); ++y)
+          for (int x = 0; x < sheet->width(); ++x)
+            colors.insert(sheet->getPixel(x, y));
+        gfx::Color extraColor = gfx::ColorNone;
+        bool hasExtra = false;
+        gfx::Color white = gfx::rgba(255, 255, 255, 255);
+        if (colors.size() == 3 && colors.count(white) && white != keyColor) {
+          for (gfx::Color c : colors) {
+            if (c != keyColor && c != white) {
+              extraColor = c;
+              hasExtra = true;
+            }
+          }
+        }
+        for (int y = 0; y < sheet->height(); ++y) {
+          for (int x = 0; x < sheet->width(); ++x) {
+            gfx::Color px = sheet->getPixel(x, y);
+            if (px == keyColor || (hasExtra && px == extraColor))
+              sheet->putPixel(gfx::ColorNone, x, y);
+          }
+        }
+      }
     }
     return font;
   }

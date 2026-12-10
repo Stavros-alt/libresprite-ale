@@ -65,7 +65,7 @@ void BackgroundRule::onPaint(ui::Graphics* g, const gfx::Rect& bounds, const cha
         }
       }
     }
-    else if (m_part->countBitmaps() == 8) {
+    else if (m_part->countBitmaps() >= 8) {
       theme->drawRect(g, bounds, m_part.get(), m_color);
     }
   }

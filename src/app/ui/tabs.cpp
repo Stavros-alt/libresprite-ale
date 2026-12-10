@@ -154,6 +154,19 @@ void Tabs::updateTabs()
   double availWidth = bounds().w - m_border*ui::guiscale();
   double defTabWidth = theme->dimensions.tabsWidth();
   double tabWidth = defTabWidth;
+  if (theme->getDefaultFont()) {
+    for (auto& tab : m_list) {
+      tab->text = tab->view->getTabText();
+      tab->icon = tab->view->getTabIcon();
+      double content = double(ui::Graphics::measureUIStringLength(
+                                tab->text, theme->getDefaultFont().get()))
+        + theme->dimensions.tabsCloseIconWidth()
+        + 8*ui::guiscale();
+      if (tab->icon == TabIcon::HOME)
+        content += theme->dimensions.tabsIconWidth();
+      tabWidth = MAX(tabWidth, content);
+    }
+  }
   if (tabWidth * m_list.size() > availWidth) {
     tabWidth = availWidth / double(m_list.size());
     tabWidth = MAX(4*ui::guiscale(), tabWidth);
