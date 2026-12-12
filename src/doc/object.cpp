@@ -14,14 +14,17 @@
 #include "base/mutex.h"
 #include "base/scoped_lock.h"
 
-#include <map>
+#include <unordered_map>
 
 namespace doc {
 
 static base::mutex mutex;
 static ObjectId newId = 0;
-// TODO Profile this and see if an unordered_map is better
-static std::map<ObjectId, Object*> objects;
+static std::unordered_map<ObjectId, Object*> objects = [] {
+  std::unordered_map<ObjectId, Object*> m;
+  m.reserve(8192);
+  return m;
+}();
 
 Object::Object(ObjectType type)
   : m_type(type)

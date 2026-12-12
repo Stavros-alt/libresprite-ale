@@ -224,6 +224,9 @@ void addExtension(ScriptEnv& env, Extension& ext) {
     for (auto& [name, method] : clazz->getMethods()) {
       cls.addMethod(name, method);
     }
+    for (auto& [name, method] : clazz->getNumericMethods()) {
+      cls.addNumericMethod(name, method);
+    }
     for (auto& [name, getset] : clazz->getGetSet()) {
       cls.addGetSet(name, getset.get, getset.set);
     }
@@ -641,7 +644,6 @@ namespace app {
     return ok;
   }
 
-  // recomputes evalFile's env key (absolute + lexically normalized).
   static std::string extensionEnvKey(const std::string& fileName) {
     std::string absPath = fileName;
     if (!std::filesystem::path(fileName).is_absolute())

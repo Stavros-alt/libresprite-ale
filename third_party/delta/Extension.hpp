@@ -66,6 +66,16 @@ public:
             return {methods[name]};
         }
 
+        using NumericMethodMap = std::unordered_map<std::string, JSON::NumericMethod>;
+
+        void addNumericMethod(const std::string& name, JSON::NumericMethod fn) {
+            numericMethods[name] = std::move(fn);
+        }
+
+        const NumericMethodMap& getNumericMethods() const {
+            return numericMethods;
+        }
+
         ExportableWrapper<Getter> addGetter(const std::string& name) {
             return {this->getsets[name].get};
         }
@@ -81,6 +91,7 @@ public:
     protected:
         Constructor constructor;
         ExportableMap methods;
+        NumericMethodMap numericMethods;
         GetSetMap getsets;
     };
 

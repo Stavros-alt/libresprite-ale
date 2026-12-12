@@ -512,7 +512,7 @@
   <menus>
     <!-- main bar menu -->
     <menu id="main_menu">
-      <menu text="&amp;File">
+      <menu id="file" text="&amp;File">
         <item command="NewFile" text="&amp;New..." />
         <item command="OpenFile" text="&amp;Open..." />
         <item id="recent_list" text="Open &amp;Recent" />
@@ -542,7 +542,7 @@
         <item command="Copy" text="&amp;Copy" />
         <item command="CopyMerged" text="Copy Mer&amp;ged" />
         <item command="Paste" text="&amp;Paste" />
-        <item command="Clear" text="C&amp;lear" />
+        <item command="Clear" id="edit_fill_end" text="C&amp;lear" />
         <separator />
         <menu text="R&amp;otate">
           <item command="Rotate" text="&amp;180">
@@ -567,7 +567,7 @@
           <param name="orientation" value="vertical" />
         </item>
         <item command="MaskContent" text="Transfor&amp;m" />
-        <menu text="&amp;Shift">
+        <menu id="edit_transform_end" text="&amp;Shift">
           <item command="MoveMask" text="&amp;Left">
             <param name="target" value="content" />
             <param name="direction" value="left" />
@@ -611,7 +611,7 @@
         </menu>
         <item command="PasteText" text="Insert Text" />
       </menu>
-      <menu text="&amp;Sprite">
+      <menu id="sprite" text="&amp;Sprite">
         <item command="SpriteProperties" text="&amp;Properties..." />
         <menu text="Color &amp;Mode">
           <item command="ChangePixelFormat" text="&amp;RGB Color">
@@ -660,7 +660,7 @@
         <item command="CropSprite" text="Cr&amp;op" />
         <item command="AutocropSprite" text="&amp;Trim" />
       </menu>
-      <menu text="&amp;Layer">
+      <menu id="layer" text="&amp;Layer">
         <item command="LayerProperties" text="&amp;Properties..." />
         <item command="LayerVisibility" text="&amp;Visible" />
         <separator />
@@ -673,7 +673,7 @@
         <item command="MergeDownLayer" text="&amp;Merge Down" />
         <item command="FlattenLayers" text="&amp;Flatten" />
       </menu>
-      <menu text="F&amp;rame">
+      <menu id="frame" text="F&amp;rame">
         <item command="FrameProperties" text="Frame &amp;Properties...">
           <param name="frame" value="current" />
         </item>
@@ -712,7 +712,7 @@
         </item>
         <item command="ReverseFrames" text="Re&amp;verse Frames" />
       </menu>
-      <menu text="Selec&amp;t">
+      <menu id="select" text="Selec&amp;t">
         <item command="MaskAll" text="&amp;All" />
         <item command="DeselectMask" text="&amp;Deselect" />
         <item command="ReselectMask" text="&amp;Reselect" />
@@ -734,7 +734,7 @@
         <item command="LoadMask" text="&amp;Load from MSK file" />
         <item command="SaveMask" text="&amp;Save to MSK file" />
       </menu>
-      <menu text="&amp;View">
+      <menu id="view" text="&amp;View">
         <item command="DuplicateView" text="Duplicate &amp;View" />
         <separator />
         <item command="ShowExtras" text="&amp;Extras" />
@@ -799,7 +799,7 @@
         <item command="RescanScripts" text="Rescan scripts"/>
         <separator />
       </menu>
-      <menu text="&amp;Help">
+      <menu id="help" text="&amp;Help">
         <item command="Launch" text="Readme">
           <param name="type" value="url" />
           <param name="path" value="https://github.com/LibreSprite/LibreSprite#readme" />

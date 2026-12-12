@@ -104,12 +104,13 @@ void Document::notifyGeneralUpdate()
   notifyObservers<doc::DocumentEvent&>(&doc::DocumentObserver::onGeneralUpdate, ev);
 }
 
-void Document::notifySpritePixelsModified(Sprite* sprite, const gfx::Region& region, frame_t frame)
+void Document::notifySpritePixelsModified(Sprite* sprite, const gfx::Region& region, frame_t frame, bool preview)
 {
   doc::DocumentEvent ev(this);
   ev.sprite(sprite);
   ev.region(region);
   ev.frame(frame);
+  ev.preview(preview);
   notifyObservers<doc::DocumentEvent&>(&doc::DocumentObserver::onSpritePixelsModified, ev);
 }
 

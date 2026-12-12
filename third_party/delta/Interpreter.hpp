@@ -71,6 +71,7 @@ public:
         ClassDef(ClassDef&&) = delete;
         virtual ~ClassDef() = default;
         virtual void addMethod(const std::string& name, const std::function<JSON::Value(void* self, JSON::Array&)>& func) = 0;
+        virtual void addNumericMethod(const std::string& name, const JSON::NumericMethod& func) { (void)name; (void)func; }
         virtual void addGetSet(const std::string& name, const std::function<JSON::Value(void* self)>& get, const std::function<void(void* self, JSON::Value&)>& set) = 0;
     };
     virtual ClassDef& addClass(const std::string& name, std::type_index base, std::type_index derived, const ClassCtor& ctor) = 0;

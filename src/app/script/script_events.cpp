@@ -40,11 +40,13 @@ struct Listener {
   std::string kind;
   doc::Document* doc = nullptr; // change listeners only
   JSON::Value callback;
+  int lastChangeGen = -1;
 };
 
 struct PendingEvent {
   int listenerId = 0;
   JSON::Value args;
+  int gen = 0;
 };
 
 // one shared hub for UI context, preferences and open documents.
@@ -59,6 +61,10 @@ struct Hub : doc::ContextObserver,
   int nextId = 1;
   int undoDepth = 0;
   int toolStrokes = 0;
+  int flushGen = 0;
+  int undoAbsorbGen = -1;
+  bool delivering = false;
+  std::unordered_set<int> deliveredThisFlush;
   bool initialized = false;
 
   // held so the slots stay connected (obs::connection RAII).
@@ -105,18 +111,32 @@ struct Hub : doc::ContextObserver,
     });
   }
 
+  // delivery carries current flush gen, queued outside delivery carries next gen
+  int queueGen() const { return delivering ? flushGen : flushGen + 1; }
+
   void queueKind(const std::string& kind, JSON::Value args) {
     for (auto& l : listeners)
       if (l.kind == kind && !l.doc)
-        pending.push_back({l.id, args});
+        pending.push_back({l.id, args, queueGen()});
   }
 
-  void queueChange(doc::Document* doc, bool fromUndo) {
+  void queueChange(doc::Document* doc, bool fromUndo, bool fromUndoAdd = false) {
+    // handler writes echo back to listeners that already ran: drop here
     JSON::Value args;
-    args.object()["fromUndo"] = JSON::Value{fromUndo};
-    for (auto& l : listeners)
-      if (l.kind == "change" && l.doc == doc)
-        pending.push_back({l.id, args});
+    bool built = false;
+    for (auto& l : listeners) {
+      if (l.kind != "change" || l.doc != doc)
+        continue;
+      if (delivering && deliveredThisFlush.count(l.id))
+        continue;
+      if (!built) {
+        args.object()["fromUndo"] = JSON::Value{fromUndo};
+        built = true;
+      }
+      // undo adds right after a forced flush are that same change, tag with the flush gen
+      int gen = (fromUndoAdd && undoAbsorbGen == flushGen) ? flushGen : queueGen();
+      pending.push_back({l.id, args, gen});
+    }
   }
 
   void observeDocument(doc::Document* doc) {
@@ -126,7 +146,7 @@ struct Hub : doc::ContextObserver,
     undoOwners[appDoc->undoHistory()] = doc;
   }
 
-  // -- doc::DocumentsObserver
+  // doc::DocumentsObserver
   void onAddDocument(doc::Document* doc) override {
     observeDocument(doc);
   }
@@ -139,11 +159,11 @@ struct Hub : doc::ContextObserver,
     // pending items for dead listeners are dropped at flush.
   }
 
-  // -- app::DocumentUndoObserver (undo/redo always reports fromUndo)
+  // app::DocumentUndoObserver undo and redo always report fromUndo
   void onAddUndoState(app::DocumentUndo* history) override {
     auto it = undoOwners.find(history);
     if (it != undoOwners.end())
-      queueChange(it->second, undoDepth > 0);
+      queueChange(it->second, undoDepth > 0, true);
   }
   void onAfterUndo(app::DocumentUndo* history) override {
     auto it = undoOwners.find(history);
@@ -157,8 +177,9 @@ struct Hub : doc::ContextObserver,
   }
   void onClearRedo(app::DocumentUndo*) override {}
 
-  // -- doc::DocumentObserver (content changes -> sprite 'change')
-  void onSpritePixelsModified(doc::DocumentEvent& ev) override { queueChange(ev.document(), undoDepth > 0); }
+  // doc::DocumentObserver content changes
+  // preview changes no real pixels, never queue
+  void onSpritePixelsModified(doc::DocumentEvent& ev) override { if (!ev.preview()) queueChange(ev.document(), undoDepth > 0); }
   void onAddCel(doc::DocumentEvent& ev) override { queueChange(ev.document(), undoDepth > 0); }
   void onRemoveCel(doc::DocumentEvent& ev) override { queueChange(ev.document(), undoDepth > 0); }
   void onCelMoved(doc::DocumentEvent& ev) override { queueChange(ev.document(), undoDepth > 0); }
@@ -168,7 +189,7 @@ struct Hub : doc::ContextObserver,
   void onLayerRestacked(doc::DocumentEvent& ev) override { queueChange(ev.document(), undoDepth > 0); }
   void onSpriteSizeChanged(doc::DocumentEvent& ev) override { queueChange(ev.document(), undoDepth > 0); }
 
-  // -- doc::ContextObserver
+  // doc::ContextObserver
   void onActiveSiteChange(const doc::Site&) override {
     queueKind("sitechange", JSON::Value{});
   }
@@ -231,8 +252,8 @@ void ScriptEvents::flush(bool force) {
   auto& hub = Hub::instance();
   if (hub.pending.empty())
     return;
-  // Never deliver content changes during a stroke: a script replacing
-  // the active cel would corrupt the tool loop stroke finalization.
+  // never deliver content changes during a stroke
+  // replacing the active cel corrupts tool loop finalization
   bool deferChange = hub.toolStrokes > 0;
   if (!deferChange && app::current_editor) {
     auto state = app::current_editor->getState();
@@ -241,20 +262,30 @@ void ScriptEvents::flush(bool force) {
   std::vector<PendingEvent> due;
   std::vector<PendingEvent> held;
   due.swap(hub.pending);
-  // Coalescing: one run per listener per flush, since a repeat would
-  // diff identical states (a whole image scan proving emptiness).
+  ++hub.flushGen;
+  if (force)
+    hub.undoAbsorbGen = hub.flushGen;
+  hub.delivering = true;
+  hub.deliveredThisFlush.clear();
+  // coalescing: one run per listener per flush, repeats diff identical states
   std::unordered_set<int> synced;
   for (auto& ev : due) {
     auto it = std::find_if(hub.listeners.begin(), hub.listeners.end(),
                            [&ev](const Listener& l) { return l.id == ev.listenerId; });
     if (it == hub.listeners.end())
       continue; // unsubscribed (or env torn down) since queued
-    if (it->kind == "change") {
+    const int listenerId = it->id;
+    const bool isChange = it->kind == "change";
+    if (isChange) {
       if (deferChange && !force) {
         held.push_back(std::move(ev));
         continue;
       }
-      if (synced.count(it->id)) {
+      if (synced.count(listenerId)) {
+        continue;
+      }
+      // own writes from the flush where this listener last ran
+      if (ev.gen == it->lastChangeGen) {
         continue;
       }
     }
@@ -277,9 +308,18 @@ void ScriptEvents::flush(bool force) {
     } catch (const std::exception& e) {
       AppScripting::consolePrint(e.what());
     }
-    if (ok && it->kind == "change")
-      synced.insert(it->id);
+    if (ok && isChange) {
+      synced.insert(listenerId);
+      hub.deliveredThisFlush.insert(listenerId);
+      // callback may have added listeners, find again before mutating
+      auto it2 = std::find_if(hub.listeners.begin(), hub.listeners.end(),
+                              [listenerId](const Listener& l) { return l.id == listenerId; });
+      if (it2 != hub.listeners.end())
+        it2->lastChangeGen = hub.flushGen;
+    }
   }
+  hub.delivering = false;
+  hub.deliveredThisFlush.clear();
   for (auto& ev : held)
     hub.pending.push_back(std::move(ev));
 }

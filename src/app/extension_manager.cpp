@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
 
 namespace app {
@@ -44,6 +45,12 @@ struct PendingCommand {
   bool separator = false;
 };
 
+struct PendingMenuGroup {
+  std::string id;
+  std::string title;
+  std::string group;
+};
+
 struct LoadedExtension {
   std::string name;          // manifest "name" (sanitized, == dir name)
   std::string dir;           // extracted package dir
@@ -51,6 +58,7 @@ struct LoadedExtension {
   JSON::Value prefs;         // preferences table (plain JSON object)
   JSON::Value plugin;        // plugin table handed to init()
   std::vector<PendingCommand> commands;
+  std::vector<PendingMenuGroup> groups;
   std::vector<std::string> keyFiles; // contributed .aseprite-keys paths
   std::vector<ui::Widget*> menuItems; // owned by the menus until removed
 };
@@ -131,9 +139,11 @@ void reportCallbackError(const char* what, JSON::Value& ret) {
 class ExtensionCommand : public Command {
 public:
   ExtensionCommand(const std::string& id, const std::string& title,
-                   JSON::Value onclick, JSON::Value onenabled)
+                   JSON::Value onclick, JSON::Value onenabled,
+                   JSON::Value onchecked)
       : Command(id.c_str(), title.c_str(), CmdRecordableFlag),
-        m_onclick{std::move(onclick)}, m_onenabled{std::move(onenabled)} {}
+        m_onclick{std::move(onclick)}, m_onenabled{std::move(onenabled)},
+        m_onchecked{std::move(onchecked)} {}
 
 protected:
   void onExecute(Context* context) override {
@@ -156,9 +166,23 @@ protected:
     }
   }
 
+  bool onChecked(Context* context) override {
+    (void)context;
+    if (!m_onchecked.isFunction())
+      return false;
+    JSON::Array args;
+    try {
+      return m_onchecked(args).boolean();
+    } catch (const std::exception& e) {
+      AppScripting::consolePrint(std::string(id()) + " onchecked: " + e.what());
+      return false;
+    }
+  }
+
 private:
   JSON::Value m_onclick;
   JSON::Value m_onenabled;
+  JSON::Value m_onchecked;
 };
 
 } // namespace
@@ -263,7 +287,12 @@ void ExtensionManager::loadAll() {
             auto onEnabledIt = spec.find("onenabled");
             if (onEnabledIt != spec.end() && onEnabledIt->second.isFunction())
               onenabled = onEnabledIt->second;
-            auto* cmd = new ExtensionCommand(id, title, onClickIt->second, onenabled);
+            JSON::Value onchecked{JSON::Special::Undefined};
+            auto onCheckedIt = spec.find("onchecked");
+            if (onCheckedIt != spec.end() && onCheckedIt->second.isFunction())
+              onchecked = onCheckedIt->second;
+            auto* cmd =
+                new ExtensionCommand(id, title, onClickIt->second, onenabled, onchecked);
             if (!CommandsModule::instance()->registerCommand(cmd)) {
               delete cmd;
               AppScripting::consolePrint(name + ": command id already registered: " + id);
@@ -273,11 +302,42 @@ void ExtensionManager::loadAll() {
             return ret;
           });
       pobj["newCommand"] = JSON::FunctionRef{newCommandFn};
-      // menu groups only scope placement (first group token names the
-      // menu); the commands land in the parent menu either way.
       auto menuGroupFn = std::make_shared<JSON::Function>(
-          [](const JSON::Array&) -> JSON::Value {
-            return JSON::Value{JSON::Special::Undefined};
+          [name](const JSON::Array& args) -> JSON::Value {
+            LoadedExtension* ext = findLoaded(name);
+            JSON::Value ret{JSON::Special::Undefined};
+            if (!ext || args.empty())
+              return ret;
+            JSON::Value specVal{JSON::Special::Undefined};
+            for (auto& arg : args) {
+              JSON::Value candidate = arg; // mutable copy (accessors mutate)
+              if (!candidate.isObject())
+                continue;
+              auto& cobj = candidate.object();
+              auto idIt = cobj.find("id");
+              if (idIt != cobj.end() && idIt->second.isString()) {
+                specVal = candidate;
+                break;
+              }
+              if (specVal.isUndefined())
+                specVal = candidate;
+            }
+            if (!specVal.isObject())
+              return ret;
+            auto& spec = specVal.object();
+            auto getStr = [&](const char* key) -> std::string {
+              auto it = spec.find(key);
+              return (it != spec.end() && it->second.isString()) ? it->second.string()
+                                                                : std::string{};
+            };
+            std::string id = getStr("id");
+            std::string title = getStr("title");
+            if (id.empty() || title.empty()) {
+              AppScripting::consolePrint(name + ": newMenuGroup needs {id, title}");
+              return ret;
+            }
+            ext->groups.push_back({id, title, getStr("group")});
+            return ret;
           });
       pobj["newMenuGroup"] = JSON::FunctionRef{menuGroupFn};
       auto menuSeparatorFn = std::make_shared<JSON::Function>(
@@ -310,7 +370,6 @@ void ExtensionManager::loadAll() {
     loaded().push_back(std::move(ext));
     self = &loaded().back();
 
-    // eval entry scripts, calling init(plugin) for each.
     for (auto& scriptVal : scriptsIt->second.array()) {
       if (!scriptVal.isObject())
         continue;
@@ -328,8 +387,7 @@ void ExtensionManager::loadAll() {
       }
     }
 
-    // key files load later, after the shortcuts table exists,
-    // so a clear cannot wipe them.
+    // key files load after the shortcuts table exists so a clear cannot wipe loaded keys
     auto keysIt = contribIt->second.object().find("keys");
     if (keysIt != contribIt->second.object().end() && keysIt->second.isArray()) {
       for (auto& keyVal : keysIt->second.array()) {
@@ -365,6 +423,58 @@ void ExtensionManager::rebuildMenus() {
   AppMenus* menus = AppMenus::instance();
   if (!menus)
     return;
+  ui::Menu* scriptList = menus->template getById<ui::Menu>("script_list");
+
+  // whole string may be a menu id, else first token names the menu
+  auto resolveTop = [&](const std::string& group) -> ui::Menu* {
+    if (group.empty())
+      return nullptr;
+    if (auto* m = menus->template getById<ui::Menu>(group))
+      return m;
+    auto cut = group.find_first_of("_/");
+    std::string menuId = (cut == std::string::npos) ? group : group.substr(0, cut);
+    return menuId.empty() ? nullptr : menus->template getById<ui::Menu>(menuId);
+  };
+  // section groups insert after the item tagged "<group>_end" in gui.xml
+  auto resolveAnchor = [&](const std::string& group,
+                           ui::Menu* target) -> ui::Widget* {
+    if (group.empty() || !target)
+      return nullptr;
+    auto* anchor = menus->template getById<ui::Widget>(group + "_end");
+    if (!anchor)
+      return nullptr;
+    if (anchor->parent() == target)
+      return anchor;
+    // menu anchors register the submenu, map back to the owning item
+    auto* sub = dynamic_cast<ui::Menu*>(anchor);
+    auto* owner = sub ? sub->getOwnerMenuItem() : nullptr;
+    return (owner && owner->parent() == target) ? anchor : nullptr;
+  };
+  std::unordered_map<ui::Widget*, int> insertedAtAnchor;
+  auto insertItem = [&](ui::Menu* target, ui::Widget* item, ui::Widget* anchor) {
+    auto& children = target->children();
+    if (anchor) {
+      int idx = -1;
+      for (int i = 0; i < (int)children.size(); ++i) {
+        auto* child = children[i];
+        auto* mi = dynamic_cast<ui::MenuItem*>(child);
+        if (child == anchor || (mi && mi->getSubmenu() == anchor))
+          idx = i;
+      }
+      if (idx >= 0) {
+        int& count = insertedAtAnchor[anchor];
+        target->insertChild(idx + 1 + count++, item);
+        return;
+      }
+    }
+    // in script_list, insert before the trailing separator so the
+    // script scanner trimming from the back never touches extension items.
+    if (target == scriptList && !children.empty() &&
+        children.back()->type() == ui::kSeparatorWidget)
+      target->insertChild((int)children.size() - 1, item);
+    else
+      target->addChild(item);
+  };
 
   for (auto& ext : loaded()) {
     for (ui::Widget* item : ext.menuItems) {
@@ -374,6 +484,34 @@ void ExtensionManager::rebuildMenus() {
     }
     ext.menuItems.clear();
 
+    // nested items are owned by the submenu tree, track only roots
+    std::unordered_map<std::string, ui::Menu*> groupMenus;
+    for (auto& group : ext.groups) {
+      if (group.id.empty() || groupMenus.count(group.id))
+        continue;
+      ui::Menu* parent = nullptr;
+      bool parentIsOwn = false;
+      auto pit = groupMenus.find(group.group);
+      if (pit != groupMenus.end()) {
+        parent = pit->second;
+        parentIsOwn = true;
+      } else {
+        parent = resolveTop(group.group);
+      }
+      if (!parent)
+        parent = scriptList;
+      if (!parent)
+        continue;
+      auto* item = new AppMenuItem(group.title.c_str(), nullptr, Params());
+      auto* sub = new ui::Menu();
+      item->setSubmenu(sub);
+      insertItem(parent, item,
+                 parentIsOwn ? nullptr : resolveAnchor(group.group, parent));
+      if (!parentIsOwn)
+        ext.menuItems.push_back(item);
+      groupMenus[group.id] = sub;
+    }
+
     for (auto& pending : ext.commands) {
       Command* cmd = nullptr;
       if (!pending.separator) {
@@ -382,28 +520,25 @@ void ExtensionManager::rebuildMenus() {
           continue;
       }
       ui::Menu* target = nullptr;
-      // Aseprite menu groups are "<menu>_<section>": the first token
-      // names the top level menu (ids defined in data/gui.xml).
-      std::string group = pending.group;
-      auto cut = group.find_first_of("_/");
-      std::string menuId = (cut == std::string::npos) ? group : group.substr(0, cut);
-      if (!menuId.empty())
-        target = menus->template getById<ui::Menu>(menuId);
+      bool targetIsOwn = false;
+      auto git = groupMenus.find(pending.group);
+      if (git != groupMenus.end()) {
+        target = git->second;
+        targetIsOwn = true;
+      } else {
+        target = resolveTop(pending.group);
+      }
       if (!target)
-        target = menus->template getById<ui::Menu>("script_list");
+        target = scriptList;
       if (!target)
         continue;
       ui::Widget* item = pending.separator
           ? static_cast<ui::Widget*>(new ui::MenuSeparator)
           : static_cast<ui::Widget*>(new AppMenuItem(pending.title.c_str(), cmd, Params()));
-      // in script_list, insert before the trailing separator so the
-      // script scanner trimming from the back never touches extension items.
-      auto& children = target->children();
-      if (!children.empty() && children.back()->type() == ui::kSeparatorWidget)
-        target->insertChild((int)children.size() - 1, item);
-      else
-        target->addChild(item);
-      ext.menuItems.push_back(item);
+      insertItem(target, item,
+                 targetIsOwn ? nullptr : resolveAnchor(pending.group, target));
+      if (!targetIsOwn)
+        ext.menuItems.push_back(item);
     }
   }
 }
@@ -465,8 +600,8 @@ bool ExtensionManager::installPackage(const std::string& zipPath) {
   std::string root = userExtensionsDir();
   std::string dest = base::join_path(root, name);
   {
-    // fresh staging dir + atomic move (same rationale as the theme
-    // path): upgrading removes any existing install first.
+    // fresh staging dir plus atomic move
+    // upgrading removes any existing install first
     base::make_all_directories(root);
     auto staging = extension_format_detail::makeStagingDirectory(root);
     try {

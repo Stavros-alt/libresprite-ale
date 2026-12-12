@@ -117,7 +117,6 @@ public:
     auto& clazz = addClass<void, ImageSite>("Image");
     clazz.setConstructor() = [](JSON::Value& wVal, JSON::Value& hVal,
                                  JSON::Value& modeVal) -> std::shared_ptr<void> {
-      // Image(srcImage, bounds): cropped copy of a source image.
       if (wVal.isNative()) {
         auto& [ptr, type] = wVal.native();
         if (type == typeid(ImageSite) && ptr) {
@@ -258,6 +257,9 @@ public:
           gfx::Region(gfx::Rect(clipped.x + cel->x(), clipped.y + cel->y(),
                                  clipped.w, clipped.h)),
           cel->frame());
+      } else if (src->pixelFormat() == img.pixelFormat()) {
+        img.copy(src, gfx::Clip(clipped.x, clipped.y, srcRect.x, srcRect.y,
+                                clipped.w, clipped.h));
       } else {
         for (int y = 0; y < clipped.h; ++y)
           for (int x = 0; x < clipped.w; ++x)
@@ -291,6 +293,15 @@ public:
         return (double)0xffffffff;
       return (double)img.getPixel((int)x, (int)y);
     };
+    clazz.addNumericMethod("getPixel", [](void* selfPtr, const double* a, int argc) -> JSON::NumericResult {
+      if (argc != 2)
+        throw std::invalid_argument{"getPixel expects x and y"};
+      auto& site = *static_cast<ImageSite*>(selfPtr);
+      auto& img = resolveImage(site);
+      if ((unsigned)a[0] >= (unsigned)img.width() || (unsigned)a[1] >= (unsigned)img.height())
+        return {true, (double)0xffffffff};
+      return {true, (double)img.getPixel((int)a[0], (int)a[1])};
+    });
 
     clazz.addMethod("putPixel") = [](ImageSite& site, double x, double y, double color) -> JSON::Value {
       auto& img = resolveImage(site);
@@ -309,6 +320,24 @@ public:
       }
       return {};
     };
+    clazz.addNumericMethod("putPixel", [](void* selfPtr, const double* a, int argc) -> JSON::NumericResult {
+      if (argc != 3)
+        throw std::invalid_argument{"putPixel expects x, y and color"};
+      auto& site = *static_cast<ImageSite*>(selfPtr);
+      auto& img = resolveImage(site);
+      if ((unsigned)a[0] < (unsigned)img.width() && (unsigned)a[1] < (unsigned)img.height()) {
+        const int px = (int)a[0], py = (int)a[1];
+        auto cel = imageCel(site);
+        ImageWriteTx tx(cel);
+        tx.tx().execute(new app::cmd::SetPixel(&img, px, py, (doc::color_t)a[2]));
+        tx.commit();
+        tx.document()->notifySpritePixelsModified(
+          cel->sprite(),
+          gfx::Region(gfx::Rect(px + cel->x(), py + cel->y(), 1, 1)),
+          cel->frame());
+      }
+      return {};
+    });
 
     clazz.addMethod("clear") = [](ImageSite& site, double color) -> JSON::Value {
       auto& img = resolveImage(site);

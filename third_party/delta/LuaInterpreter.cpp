@@ -67,6 +67,7 @@ public:
     std::unordered_map<std::string, std::function<JSON::Value(void*, JSON::Array&)>> methods;
     std::unordered_map<std::string, std::function<JSON::Value(void*)>> getters;
     std::unordered_map<std::string, std::function<void(void*, JSON::Value&)>> setters;
+    std::unordered_map<std::string, JSON::NumericMethod> numericMethods;
 
     LuaClassDef(LuaInterpreter* owner, const std::string& name,
                 std::type_index base, std::type_index derived,
@@ -74,12 +75,16 @@ public:
         : ClassDef(ctor), owner{owner}, name{name},
           base{base}, derived{derived}, ctor{ctor} {}
 
-    // pushes registered methods/getters onto the class metatable.
     void publish();
 
     void addMethod(const std::string& mname,
                    const std::function<JSON::Value(void*, JSON::Array&)>& func) override {
       methods[mname] = func;
+      publish();
+    }
+    void addNumericMethod(const std::string& mname,
+                          const JSON::NumericMethod& func) override {
+      numericMethods[mname] = func;
       publish();
     }
     void addGetSet(const std::string& mname,
@@ -132,7 +137,7 @@ public:
 
   void setToken(const void* tok) override { token = tok; }
 
-  // -- Interpreter interface -------------------------------------------
+  // interpreter interface
 
   JSON::Value eval(const std::string& script, const std::string& path,
                    EvalType type) override {
@@ -176,7 +181,6 @@ public:
   }
 
   void addModuleSearchPath(const std::string& dir) override {
-    // package.path ..= "dir/?.lua;dir/?/init.lua"
     lua_getglobal(L, "package");
     if (!lua_istable(L, -1)) {
       lua_pop(L, 1);
@@ -234,7 +238,7 @@ public:
     return *def;
   }
 
-  // -- Marshalling: Lua -> JSON::Value --------------------------------
+  // marshalling: Lua to JSON::Value
 
   void luaToValue(int idx, JSON::Value& out) {
     int t = lua_type(L, idx);
@@ -334,7 +338,7 @@ public:
     }
   }
 
-  // -- Marshalling: JSON::Value -> Lua (pushes one value) --------------
+  // marshalling: JSON::Value to Lua
 
   void valueToLua(JSON::Value& value) {
     if (value.isUndefined() || value.isNull()) {
@@ -441,7 +445,7 @@ public:
     return static_cast<LuaNative*>(lua_touserdata(L, idx));
   }
 
-  // -- Static C entry points -------------------------------------------
+  // static C entry points
 
   static int luaPrint(lua_State* L) {
     int n = lua_gettop(L);
@@ -530,7 +534,6 @@ public:
     }
   }
 
-  // __call on the class table: drop the class, forward the rest.
   static int classCall(lua_State* L) {
     lua_remove(L, 1);
     return classNew(L);
@@ -547,22 +550,68 @@ public:
   // (colon or explicit). a missing or unknown first argument is a loud error.
   static int methodEntry(lua_State* L) {
     auto* def = static_cast<LuaClassDef*>(lua_touserdata(L, lua_upvalueindex(1)));
-    std::string mname = lua_tostring(L, lua_upvalueindex(2));
+    const char* mname = lua_tostring(L, lua_upvalueindex(2));
     LuaNative* self = checkNative(L, 1);
     int argc = lua_gettop(L) - 1;
-    JSON::Array args;
+    if (lua_islightuserdata(L, lua_upvalueindex(4))) {
+      auto* numFn = static_cast<JSON::NumericMethod*>(
+          lua_touserdata(L, lua_upvalueindex(4)));
+      if (numFn && argc <= 8) {
+        double nums[8];
+        bool allNum = true;
+        for (int i = 0; i < argc; ++i) {
+          if (lua_type(L, i + 2) != LUA_TNUMBER) {
+            allNum = false;
+            break;
+          }
+          nums[i] = lua_tonumber(L, i + 2);
+        }
+        if (allNum) {
+          try {
+            JSON::NumericResult r = (*numFn)(self->ptr.get(), nums, argc);
+            if (r.hasValue)
+              lua_pushnumber(L, r.value);
+            else
+              lua_pushnil(L);
+            return 1;
+          } catch (const std::exception& e) {
+            return luaL_error(L, "method '%s' exception: %s", mname ? mname : "?", e.what());
+          }
+        }
+      }
+    }
+    decltype(def->methods)::mapped_type* fn = nullptr;
+    try {
+      if (lua_islightuserdata(L, lua_upvalueindex(3)))
+        fn = static_cast<decltype(def->methods)::mapped_type*>(
+            lua_touserdata(L, lua_upvalueindex(3)));
+      if (!fn) {
+        auto it = def->methods.find(mname ? mname : "");
+        if (it == def->methods.end())
+          return luaL_error(L, "unknown method '%s'", mname ? mname : "?");
+        fn = &it->second;
+      }
+    } catch (const std::exception& e) {
+      return luaL_error(L, "method '%s' exception: %s", mname ? mname : "?", e.what());
+    }
+    // pooled per nesting depth so reentrant calls never share a buffer
+    static thread_local std::vector<std::unique_ptr<JSON::Array>> argPool;
+    static thread_local int argDepth = 0;
+    if ((int)argPool.size() <= argDepth)
+      argPool.push_back(std::make_unique<JSON::Array>());
+    JSON::Array& args = *argPool[argDepth++];
+    args.clear();
     args.resize(argc);
     for (int i = 0; i < argc; ++i)
       def->owner->luaToValue(i + 2, args[i]);
     try {
-      auto it = def->methods.find(mname);
-      if (it == def->methods.end())
-        return luaL_error(L, "unknown method '%s'", mname.c_str());
-      JSON::Value result = it->second(self->ptr.get(), args);
+      JSON::Value result = (*fn)(self->ptr.get(), args);
       def->owner->valueToLua(result);
+      --argDepth;
       return 1;
     } catch (const std::exception& e) {
-      return luaL_error(L, "method '%s' exception: %s", mname.c_str(), e.what());
+      --argDepth;
+      return luaL_error(L, "method '%s' exception: %s", mname ? mname : "?", e.what());
     }
   }
 
@@ -585,11 +634,14 @@ public:
     } else {
       lua_pop(L, 1);
     }
-    // methods (so obj:method works), then getters as properties.
-    if (def->methods.count(key)) {
+    auto mit = def->methods.find(key);
+    auto nit = def->numericMethods.find(key);
+    if (mit != def->methods.end() || nit != def->numericMethods.end()) {
       lua_pushlightuserdata(L, def);
       lua_pushstring(L, key);
-      lua_pushcclosure(L, &LuaInterpreter::methodEntry, 2);
+      lua_pushlightuserdata(L, mit != def->methods.end() ? (void*)&mit->second : nullptr);
+      lua_pushlightuserdata(L, nit != def->numericMethods.end() ? (void*)&nit->second : nullptr);
+      lua_pushcclosure(L, &LuaInterpreter::methodEntry, 4);
       return 1;
     }
     auto git = def->getters.find(key);
@@ -668,14 +720,27 @@ void LuaInterpreter::LuaClassDef::publish() {
   }
   for (auto& [mname, fn] : methods) {
     (void)fn;
+    auto nit = numericMethods.find(mname);
     lua_pushlightuserdata(L, this);
     lua_pushstring(L, mname.c_str());
-    lua_pushcclosure(L, &LuaInterpreter::methodEntry, 2);
+    lua_pushlightuserdata(L, &fn);
+    lua_pushlightuserdata(L, nit != numericMethods.end() ? (void*)&nit->second : nullptr);
+    lua_pushcclosure(L, &LuaInterpreter::methodEntry, 4);
     // dunder methods are metamethods: same (self, ...) calling convention.
     if (mname.size() > 2 && mname[0] == '_' && mname[1] == '_')
       lua_setfield(L, -3, mname.c_str());
     else
       lua_setfield(L, -2, mname.c_str());
+  }
+  for (auto& [mname, fn] : numericMethods) {
+    if (methods.count(mname))
+      continue;
+    lua_pushlightuserdata(L, this);
+    lua_pushstring(L, mname.c_str());
+    lua_pushlightuserdata(L, nullptr);
+    lua_pushlightuserdata(L, &fn);
+    lua_pushcclosure(L, &LuaInterpreter::methodEntry, 4);
+    lua_setfield(L, -2, mname.c_str());
   }
   lua_pop(L, 2);
 }

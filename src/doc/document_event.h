@@ -45,6 +45,8 @@ namespace doc {
     int imageIndex() const { return m_imageIndex; }
     frame_t frame() const { return m_frame; }
     const gfx::Region& region() const { return m_region; }
+    // preview only, no real pixels changed
+    bool preview() const { return m_preview; }
 
     void sprite(Sprite* sprite) { m_sprite = sprite; }
     void layer(Layer* layer) { m_layer = layer; }
@@ -53,6 +55,7 @@ namespace doc {
     void imageIndex(int imageIndex) { m_imageIndex = imageIndex; }
     void frame(frame_t frame) { m_frame = frame; }
     void region(const gfx::Region& rgn) { m_region = rgn; }
+    void preview(bool preview) { m_preview = preview; }
 
     // Destination of the operation.
     Layer* targetLayer() const { return m_targetLayer; }
@@ -69,6 +72,7 @@ namespace doc {
     Image* m_image;
     int m_imageIndex;
     frame_t m_frame;
+    bool m_preview = false;
     gfx::Region m_region;
 
     // For copy/move commands, the m_layer/m_frame are source of the

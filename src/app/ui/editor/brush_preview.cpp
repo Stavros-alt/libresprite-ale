@@ -220,7 +220,7 @@ void BrushPreview::show(const gfx::Point& screenPos)
 
     document->notifySpritePixelsModified(
       sprite, gfx::Region(m_lastBounds = brushBounds),
-      m_lastFrame = site.frame());
+      m_lastFrame = site.frame(), true);
 
     m_withRealPreview = true;
   }
@@ -276,7 +276,7 @@ void BrushPreview::hide()
   if (m_withRealPreview) {
     document->setExtraCel(ExtraCelRef(nullptr));
     document->notifySpritePixelsModified(
-      sprite, gfx::Region(m_lastBounds), m_lastFrame);
+      sprite, gfx::Region(m_lastBounds), m_lastFrame, true);
 
     m_withRealPreview = false;
   }

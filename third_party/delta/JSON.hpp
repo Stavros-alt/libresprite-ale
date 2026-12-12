@@ -170,6 +170,12 @@ public:
     };
     using NativeRef = std::pair<std::shared_ptr<void>, std::type_index>;
 
+    struct NumericResult {
+        bool hasValue = false;
+        double value = 0.0;
+    };
+    using NumericMethod = std::function<NumericResult(void* self, const double* args, int argc)>;
+
     class Value {
     public:
         struct String {
