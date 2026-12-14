@@ -30,8 +30,10 @@ jobs:
           echo "has_tag=true" >> $GITHUB_OUTPUT
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "version=${TAG#v}" >> $GITHUB_OUTPUT
+          echo "release_tag=$TAG" >> $GITHUB_OUTPUT
         else
           echo "has_tag=false" >> $GITHUB_OUTPUT
+          echo "release_tag=continuous" >> $GITHUB_OUTPUT
         fi
     - name: Get short commit hash
       id: commit
@@ -78,7 +80,7 @@ jobs:
           APPIMAGE="libresprite-${{ steps.check_tag.outputs.tag }}-linux-$ARCH.AppImage"
           mv "LibreSprite-anylinux-$ARCH.AppImage" "$APPIMAGE"
         else
-          APPIMAGE="LibreSprite-anylinux-$ARCH.AppImage"
+          APPIMAGE="libresprite-continuous-linux-$ARCH.AppImage"
         fi
         echo "appimage=$APPIMAGE" >> $GITHUB_OUTPUT
     - name: Archive production artifacts
@@ -89,8 +91,11 @@ jobs:
         path: ${{ steps.appimage.outputs.appimage }}
         if-no-files-found: error
     - name: Attach the AppImage to the release
-      if: ${{ steps.check_tag.outputs.has_tag == 'true' && runner.arch == 'X64' }}
+      if: ${{ github.event_name == 'push' && runner.arch == 'X64' }}
       uses: softprops/action-gh-release@v3
       with:
+        tag_name: ${{ steps.check_tag.outputs.release_tag }}
+        prerelease: ${{ steps.check_tag.outputs.has_tag != 'true' }}
+        make_latest: ${{ steps.check_tag.outputs.has_tag == 'true' }}
         files: ${{ steps.appimage.outputs.appimage }}
         fail_on_unmatched_files: true

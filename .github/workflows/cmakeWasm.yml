@@ -30,8 +30,10 @@ jobs:
           echo "has_tag=true" >> $GITHUB_OUTPUT
           echo "tag=$TAG" >> $GITHUB_OUTPUT
           echo "version=${TAG#v}" >> $GITHUB_OUTPUT
+          echo "release_tag=$TAG" >> $GITHUB_OUTPUT
         else
           echo "has_tag=false" >> $GITHUB_OUTPUT
+          echo "release_tag=continuous" >> $GITHUB_OUTPUT
         fi
     - name: Get short commit hash
       id: commit
@@ -105,13 +107,16 @@ jobs:
           web/*
         if-no-files-found: error
     - name: Package release zip
-      if: ${{ steps.check_tag.outputs.has_tag == 'true' }}
+      if: github.event_name == 'push'
       run: |
         cd web
-        zip -r ../libresprite-${{ steps.check_tag.outputs.tag }}-web.zip .
+        zip -r ../libresprite-${{ steps.check_tag.outputs.release_tag }}-web.zip .
     - name: Attach the zip to the release
-      if: ${{ steps.check_tag.outputs.has_tag == 'true' }}
+      if: github.event_name == 'push'
       uses: softprops/action-gh-release@v3
       with:
-        files: libresprite-${{ steps.check_tag.outputs.tag }}-web.zip
+        tag_name: ${{ steps.check_tag.outputs.release_tag }}
+        prerelease: ${{ steps.check_tag.outputs.has_tag != 'true' }}
+        make_latest: ${{ steps.check_tag.outputs.has_tag == 'true' }}
+        files: libresprite-${{ steps.check_tag.outputs.release_tag }}-web.zip
         fail_on_unmatched_files: true

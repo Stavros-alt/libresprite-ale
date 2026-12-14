@@ -120,6 +120,7 @@ namespace app {
       void loadXml(const std::string& skinId);
       void loadSkinXml(const std::string& filename);
       void loadThemeXml(const std::string& filename);
+      void synthesizeWindowButtons();
 
       she::Surface* sliceSheet(she::Surface* sur, const gfx::Rect& bounds);
       gfx::Color getWidgetBgColor(ui::Widget* widget);

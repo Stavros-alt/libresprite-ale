@@ -3,8 +3,13 @@ name: Android
 on:
   push:
     branches: [ master ]
+    tags:
+      - '*'
   pull_request:
     branches: [ master ]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -13,6 +18,17 @@ jobs:
     - uses: actions/checkout@v7
       with:
         submodules: 'true'
+    - name: Check for git tag
+      id: check_tag
+      run: |
+        TAG=$(git describe --exact-match --tags 2>/dev/null) || true
+        if [ -n "$TAG" ]; then
+          echo "has_tag=true" >> $GITHUB_OUTPUT
+          echo "release_tag=$TAG" >> $GITHUB_OUTPUT
+        else
+          echo "has_tag=false" >> $GITHUB_OUTPUT
+          echo "release_tag=continuous" >> $GITHUB_OUTPUT
+        fi
     - name: Set up JDK 17
       uses: actions/setup-java@v3
       with:
@@ -100,3 +116,15 @@ jobs:
         name: libresprite-android
         path: |
           android/app/build/outputs/apk/all_in_one/release/app-all_in_one-release.apk
+    - name: Stage release APK
+      if: github.event_name == 'push'
+      run: cp android/app/build/outputs/apk/all_in_one/release/app-all_in_one-release.apk libresprite-${{ steps.check_tag.outputs.release_tag }}-android.apk
+    - name: Attach the APK to the release
+      if: github.event_name == 'push'
+      uses: softprops/action-gh-release@v3
+      with:
+        tag_name: ${{ steps.check_tag.outputs.release_tag }}
+        prerelease: ${{ steps.check_tag.outputs.has_tag != 'true' }}
+        make_latest: ${{ steps.check_tag.outputs.has_tag == 'true' }}
+        files: libresprite-${{ steps.check_tag.outputs.release_tag }}-android.apk
+        fail_on_unmatched_files: true

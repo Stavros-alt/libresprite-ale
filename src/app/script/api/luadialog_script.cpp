@@ -62,6 +62,15 @@ struct LuaDialog {
   }
 };
 
+// quiet bounds keep stale pixels on the exposed strip
+// moveWindow invalidates the freed region
+void resizeDialog(ui::Dialog* dlg, const gfx::Rect& rc) {
+  if (dlg->isVisible())
+    dlg->moveWindow(rc);
+  else
+    dlg->setBoundsQuietly(rc);
+}
+
 bool optBool(JSON::Object& obj, const char* key, bool def) {
   auto it = obj.find(key);
   if (it != obj.end() && it->second.isBoolean())
@@ -90,7 +99,6 @@ JSON::Value optCallback(JSON::Object& obj, const char* key) {
   return JSON::Value{JSON::Special::Undefined};
 }
 
-// calls a stored Lua callback with no args, routing exceptions to the console.
 // radio group: selecting one deselects the rest; native and programmatic sets share this path.
 void selectRadioOnly(LuaDialog& self, ui::RadioButton* selected) {
   for (auto& [id, w] : self.widgets) {
@@ -446,14 +454,14 @@ public:
             w->widget->setVisible(vis);
             if (self.dialog) {
               self.dialog->layout();
-              // grow the window to fit newly shown content; shrinking stays manual.
-              // otherwise newly shown widgets overflow and stay invisible.
+              // resize to the visible content in both directions:
+              // growing alone leaves an empty frame after widgets hide.
               gfx::Size fit = self.dialog->sizeHint();
               gfx::Rect bounds = self.dialog->bounds();
-              if (fit.w > bounds.w || fit.h > bounds.h) {
-                bounds.w = std::max(bounds.w, fit.w);
-                bounds.h = std::max(bounds.h, fit.h);
-                self.dialog->setBoundsQuietly(bounds);
+              if (fit.w != bounds.w || fit.h != bounds.h) {
+                bounds.w = fit.w;
+                bounds.h = fit.h;
+                resizeDialog(self.dialog.get(), bounds);
                 self.dialog->layout();
               }
             }
@@ -506,7 +514,6 @@ public:
         self.dialog->openWindow();
       }
       // apply explicit bounds after build/layout/open; build() centers first.
-      // setBoundsQuietly: Window::onResize applies position only, never size.
       JSON::Value c = spec;
       if (c.isObject()) {
         auto& o = c.object();
@@ -517,13 +524,13 @@ public:
             // width comes from explicit bounds; height fits the visible content.
             // the passed height predates hiding, so fitting avoids an empty frame.
             gfx::Rect asked = *static_cast<gfx::Rect*>(ptr.get());
-            self.dialog->setBoundsQuietly(asked);
+            resizeDialog(self.dialog.get(), asked);
             self.dialog->layout();
             gfx::Size fit = self.dialog->sizeHint();
             gfx::Rect have = self.dialog->bounds();
             if (fit.h != have.h) {
               have.h = fit.h;
-              self.dialog->setBoundsQuietly(have);
+              resizeDialog(self.dialog.get(), have);
               // reflow content into the new frame (children keep rects
               // laid out at the old size otherwise).
               self.dialog->layout();

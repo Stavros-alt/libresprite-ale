@@ -2,6 +2,7 @@ name: Deliver submodules too on release
 
 on:
   push:
+    branches: [ master ]
     tags:
       - '*'
 
@@ -37,6 +38,9 @@ jobs:
       - name: release
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'continuous' }}
+          prerelease: ${{ github.ref_type != 'tag' }}
+          make_latest: ${{ github.ref_type == 'tag' }}
           files: |
             SOURCE.CODE.+.submodules.tar.gz
             SOURCE.CODE.+.submodules.zip

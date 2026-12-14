@@ -36,6 +36,7 @@
 #include "base/string.h"
 #include "css/sheet.h"
 #include "gfx/border.h"
+#include "gfx/clip.h"
 #include "gfx/point.h"
 #include "gfx/rect.h"
 #include "gfx/size.h"
@@ -343,6 +344,81 @@ static int attrIntOrZero(tinyxml2::XMLElement* el, const char* name) {
   return value ? (int)strtol(value, NULL, 10) : 0;
 }
 
+void SkinTheme::synthesizeWindowButtons()
+{
+  // extension themes split background and glyph into separate parts
+  // combined parts keep default slices without the fold
+  const char* bgIds[] = {"window_button_normal", "window_button_hot", "window_button_selected"};
+  const char* tintIds[] = {"button_normal_text", "button_hot_text", "button_selected_text"};
+  const char* suffixes[] = {"normal", "hot", "selected"};
+  const char* icons[] = {"window_close_icon", "window_play_icon", "window_stop_icon", "window_center_icon"};
+  const char* prefixes[] = {"window_close_button_", "window_play_button_", "window_stop_button_", "window_center_button_"};
+
+  for (int a = 0; a < 4; ++a) {
+    auto iconIt = m_parts_by_id.find(icons[a]);
+    if (iconIt == m_parts_by_id.end() || !iconIt->second || !iconIt->second->bitmap(0))
+      continue;
+    she::Surface* icon = iconIt->second->bitmap(0);
+    // centre on glyph ink, not the cell
+    int inkLx = icon->width(), inkTx = icon->height(), inkRx = -1, inkBx = -1;
+    {
+      she::SurfaceLock lock(icon);
+      for (int y = 0; y < icon->height(); ++y) {
+        for (int x = 0; x < icon->width(); ++x) {
+          if (gfx::geta(icon->getPixel(x, y)) > 0) {
+            inkLx = std::min(inkLx, x);
+            inkTx = std::min(inkTx, y);
+            inkRx = std::max(inkRx, x);
+            inkBx = std::max(inkBx, y);
+          }
+        }
+      }
+    }
+    for (int s = 0; s < 3; ++s) {
+      auto bgIt = m_parts_by_id.find(bgIds[s]);
+      if (bgIt == m_parts_by_id.end() || !bgIt->second || !bgIt->second->bitmap(0))
+        continue;
+      she::Surface* bg = bgIt->second->bitmap(0);
+
+      SkinPartPtr& part = m_parts_by_id[std::string(prefixes[a]) + suffixes[s]];
+      if (!part)
+        part = SkinPartPtr(new SkinPart);
+
+      she::Surface* sur = part->bitmap(0);
+      if (sur && (sur->width() != bg->width() || sur->height() != bg->height())) {
+        sur->dispose();
+        sur = NULL;
+      }
+      if (!sur)
+        sur = she::instance()->createRgbaSurface(bg->width(), bg->height());
+
+      int off = s ? ui::guiscale() : 0;
+      int x, y;
+      if (inkRx >= 0) {
+        x = (bg->width() - (inkRx - inkLx + 1)) / 2 - inkLx + off;
+        y = (bg->height() - (inkBx - inkTx + 1)) / 2 - inkTx + off;
+      }
+      else {
+        x = (bg->width() - icon->width()) / 2 + off;
+        y = (bg->height() - icon->height()) / 2 + off;
+      }
+      {
+        she::SurfaceLock lockBg(bg);
+        she::SurfaceLock lockDst(sur);
+        she::SurfaceLock lockIcon(icon);
+        bg->blitTo(sur, 0, 0, 0, 0, bg->width(), bg->height());
+        auto tintIt = m_colors_by_id.find(tintIds[s]);
+        if (tintIt != m_colors_by_id.end())
+          sur->drawColoredRgbaSurface(icon, tintIt->second, gfx::ColorNone,
+                                      gfx::Clip(x, y, 0, 0, icon->width(), icon->height()));
+        else
+          sur->drawRgbaSurface(icon, x, y);
+      }
+      part->setBitmap(0, sur);
+    }
+  }
+}
+
 void SkinTheme::loadThemeXml(const std::string& filename) {
   XmlDocumentRef doc = open_xml(filename);
   tinyxml2::XMLHandle handle(doc.get());
@@ -535,6 +611,8 @@ void SkinTheme::loadThemeXml(const std::string& filename) {
       }
     }
   }
+
+  synthesizeWindowButtons();
 
   // Load styles
   {
@@ -1159,9 +1237,49 @@ void SkinTheme::setDecorativeWidgetBounds(Widget* widget)
   if (widget->id() == kThemeCloseButtonId) {
     Widget* window = widget->parent();
     gfx::Rect rect(parts.windowCloseButtonNormal()->size());
+    int scale = guiscale();
 
-    rect.offset(window->bounds().x2() - 3*guiscale() - rect.w,
-                window->bounds().y + 3*guiscale());
+    if (SkinPartPtr bgPart = getPartById("window_button_normal")) {
+      if (bgPart->bitmap(0)) {
+        // extension themes inset the button in the title band
+        // margin right 4, centred in band height
+        int titleY = window->bounds().y + 3*scale;
+        int bandH = rect.h;
+        int bandRight = window->bounds().x2() - window->border().right();
+        if (SkinPartPtr winPart = parts.window()) {
+          if (winPart->bitmapNE())
+            bandRight = window->bounds().x2() - winPart->bitmapNE()->width();
+          if (she::Surface* n = winPart->bitmapN()) {
+            gfx::Color bandColor = colors.windowTitlebarFace();
+            int firstRow = -1, lastRow = -1;
+            {
+              she::SurfaceLock lock(n);
+              for (int y = 0; y < n->height(); ++y) {
+                for (int x = 0; x < n->width(); ++x) {
+                  if (n->getPixel(x, y) == bandColor) {
+                    if (firstRow < 0)
+                      firstRow = y;
+                    lastRow = y;
+                    break;
+                  }
+                }
+              }
+            }
+            if (firstRow >= 0) {
+              titleY = window->bounds().y + firstRow;
+              bandH = lastRow - firstRow + 1;
+            }
+          }
+        }
+        rect.offset(bandRight - 4*scale - rect.w,
+                    titleY + std::max(0, (bandH - rect.h) / 2));
+        widget->setBounds(rect);
+        return;
+      }
+    }
+
+    rect.offset(window->bounds().x2() - 3*scale - rect.w,
+                window->bounds().y + 3*scale);
 
     widget->setBounds(rect);
   }
