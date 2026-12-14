@@ -1241,14 +1241,11 @@ void SkinTheme::setDecorativeWidgetBounds(Widget* widget)
 
     if (SkinPartPtr bgPart = getPartById("window_button_normal")) {
       if (bgPart->bitmap(0)) {
-        // extension themes inset the button in the title band
-        // margin right 4, centred in band height
+        // margin right 4 from window edge, centred in band height
         int titleY = window->bounds().y + 3*scale;
         int bandH = rect.h;
-        int bandRight = window->bounds().x2() - window->border().right();
+        int bandRight = window->bounds().x2();
         if (SkinPartPtr winPart = parts.window()) {
-          if (winPart->bitmapNE())
-            bandRight = window->bounds().x2() - winPart->bitmapNE()->width();
           if (she::Surface* n = winPart->bitmapN()) {
             gfx::Color bandColor = colors.windowTitlebarFace();
             int firstRow = -1, lastRow = -1;
@@ -2171,7 +2168,7 @@ void SkinTheme::paintWindow(PaintEvent& ev)
         }
       }
       styles.windowTitle()->paint(g,
-        gfx::Rect(cpos.x, titleY, cpos.w, // TODO this hard-coded 3 should be configurable in skin.xml
+        gfx::Rect(cpos.x, titleY, cpos.w, // todo hard coded 3 belongs in skin.xml
           titleHeight),
         window->text().c_str(), Style::State());
     }
