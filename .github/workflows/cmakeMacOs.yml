@@ -179,6 +179,7 @@ jobs:
           mv libresprite.dmg "libresprite-${{ steps.check_tag.outputs.tag }}-macos-arm64.dmg"
           echo "dmg=libresprite-${{ steps.check_tag.outputs.tag }}-macos-arm64.dmg" >> $GITHUB_OUTPUT
         else
+          mv libresprite.dmg "libresprite-continuous-macos-arm64.dmg"
           echo "dmg=libresprite-continuous-macos-arm64.dmg" >> $GITHUB_OUTPUT
         fi
       id: dmg

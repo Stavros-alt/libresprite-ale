@@ -81,6 +81,7 @@ jobs:
           mv "LibreSprite-anylinux-$ARCH.AppImage" "$APPIMAGE"
         else
           APPIMAGE="libresprite-continuous-linux-$ARCH.AppImage"
+          mv "LibreSprite-anylinux-$ARCH.AppImage" "$APPIMAGE"
         fi
         echo "appimage=$APPIMAGE" >> $GITHUB_OUTPUT
     - name: Archive production artifacts
