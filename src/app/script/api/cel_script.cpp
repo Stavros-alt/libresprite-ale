@@ -60,7 +60,7 @@ public:
     };
 
     clazz.addGetter("frame") = [](script_api::CelHandle& h) -> JSON::Value {
-      return (double)script_api::resolveCel(h)->frame();
+      return script_api::frameToScript((int)script_api::resolveCel(h)->frame());
     };
 
     clazz.addGetter("layer") = [](script_api::CelHandle& h) -> JSON::Value {
@@ -72,9 +72,7 @@ public:
 
     clazz.addGetter("sprite") = [](script_api::CelHandle&) -> JSON::Value {
       // stateless proxy like app.activeSprite: resolves on every access.
-      static std::shared_ptr<script_api::SpriteSite> site =
-          std::make_shared<script_api::SpriteSite>();
-      return JSON::makeNative(site);
+      return JSON::makeNative(script_api::sharedSpriteSite());
     };
 
     clazz.addGetter("position") = [](script_api::CelHandle& h) -> JSON::Value {

@@ -244,6 +244,8 @@ void ExtensionManager::loadAll() {
       JSON::Value plugin;
       auto& pobj = plugin.object();
       pobj["preferences"] = ext.prefs;
+      // aseprite extensions resolve their modules relative to plugin.path.
+      pobj["path"] = dir;
       auto newCommandFn =
           std::make_shared<JSON::Function>([name](const JSON::Array& args) -> JSON::Value {
             LoadedExtension* ext = findLoaded(name);
@@ -431,6 +433,10 @@ void ExtensionManager::rebuildMenus() {
       return nullptr;
     if (auto* m = menus->template getById<ui::Menu>(group))
       return m;
+    // aseprite edit_fx lands in the FX submenu, whose id differs here.
+    if (group == "edit_fx")
+      if (auto* m = menus->template getById<ui::Menu>("fx_popup"))
+        return m;
     auto cut = group.find_first_of("_/");
     std::string menuId = (cut == std::string::npos) ? group : group.substr(0, cut);
     return menuId.empty() ? nullptr : menus->template getById<ui::Menu>(menuId);

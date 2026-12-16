@@ -37,6 +37,7 @@
 #include "doc/document.h"
 #include "doc/site.h"
 #include "she/she.h"
+#include "ui/alert.h"
 #include "ui/manager.h"
 
 #include <fstream>
@@ -89,9 +90,7 @@ public:
     clazz.addGetter("activeSprite") = [](AppObject&) -> JSON::Value {
       if (!AppObject::activeDocument())
         return JSON::Value{JSON::Special::Null};
-      static std::shared_ptr<script_api::SpriteSite> site =
-          std::make_shared<script_api::SpriteSite>();
-      return JSON::makeNative(site);
+      return JSON::makeNative(script_api::sharedSpriteSite());
     };
 
     clazz.addGetter("activeDocument") = [](AppObject&) -> JSON::Value {
@@ -135,10 +134,49 @@ public:
 
     clazz.addGetter("activeFrame") = [](AppObject&) -> JSON::Value {
       JSON::Value frame;
-      frame.object()["frameNumber"] = app::current_editor
-                                             ? (double)app::current_editor->getSite().frame()
-                                             : 0.0;
+      int current = app::current_editor
+                        ? (int)app::current_editor->getSite().frame()
+                        : 0;
+      frame.object()["frameNumber"] = script_api::frameToScript(current);
       return frame;
+    };
+
+    // alert{table} returns the clicked index from one, zero when dismissed.
+    clazz.addMethod("alert") = [](AppObject&, JSON::Value& arg) -> JSON::Value {
+      // headless runs have no one to click: pretend the first button won.
+      if (!ui::Manager::getDefault() || app::App::instance()->isHeadless())
+        return 1.0;
+      std::string title;
+      std::string text;
+      std::vector<std::string> buttons;
+      if (arg.isObject()) {
+        auto& obj = arg.object();
+        auto field = [&obj](const char* key) {
+          auto it = obj.find(key);
+          return (it != obj.end() && it->second.isString()) ? it->second.string()
+                                                           : std::string{};
+        };
+        title = field("title");
+        text = field("text");
+        auto it = obj.find("buttons");
+        if (it != obj.end() && it->second.isArray())
+          for (auto& b : it->second.array())
+            buttons.push_back(b.isString() ? b.string() : b.toString());
+      }
+      else {
+        text = arg.isString() ? arg.string() : arg.toString();
+      }
+      if (buttons.empty())
+        buttons.push_back("OK");
+      // alert format: title<<body||&Button1||&Button2.
+      std::string format;
+      if (!title.empty())
+        format += title + "<<";
+      format += text;
+      for (auto& b : buttons)
+        format += "||&" + b;
+      int ret = ui::Alert::show("%s", format.c_str());
+      return (double)ret;
     };
 
     clazz.addGetter("tool") = [](AppObject&) -> JSON::Value {
@@ -441,9 +479,10 @@ public:
       -- Aseprite calls these dot style with no self; wrap the methods.
       do
         local _app = app
-        local _undo, _refresh = app.undo, app.refresh
+        local _undo, _refresh, _alert = app.undo, app.refresh, app.alert
         app.undo = function() return _undo(_app) end
         app.refresh = function() return _refresh(_app) end
+        app.alert = function(...) return _alert(_app, ...) end
       end
       -- same for app.pixelColor: detached captures carry no receiver,
       -- so bind once; detached, dot and colon calls then work.
@@ -469,6 +508,20 @@ public:
       -- Aseprite ColorMode values (pixel format ordinals; TILEMAP is a
       -- sentinel: this fork has no tilemap layers).
       ColorMode = { RGB = 0, GRAYSCALE = 1, INDEXED = 2, BITMAP = 3, TILEMAP = -1 }
+      -- Aseprite enum tables used by declarative dialogs and canvases.
+      Align = { LEFT = 0, CENTER = 1, RIGHT = 2 }
+      MouseButton = { LEFT = 1, MIDDLE = 2, RIGHT = 3 }
+      -- Aseprite app.fs subset (sync; lua has no Promise layer here).
+      app.fs = {
+        joinPath = function(a, b)
+          if a == nil or a == "" then return b end
+          if b == nil or b == "" then return a end
+          if string.sub(b, 1, 1) == "/" then return b end
+          return (string.gsub(a, "/+$", "")) .. "/" .. b
+        end,
+        userConfigPath = __userConfigPath(),
+        makeAllDirectories = function(p) return __makeAllDirectories(p) end,
+      }
       -- app.transaction(name?, fn): runs fn with a shared transaction so
       -- the group's writes commit as one undo step (a throwing fn rolls back).
       app.transaction = function(name, fn)

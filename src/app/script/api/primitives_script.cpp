@@ -125,11 +125,19 @@ CompatColor colorFromValue(JSON::Value& v) {
   }
   if (v.isObject()) {
     auto& obj = v.object();
-    int alpha = hasField(obj, "alpha") ? (int)numField(obj, "alpha", 255) : 255;
-    if (hasField(obj, "red") || hasField(obj, "green") || hasField(obj, "blue"))
-      return CompatColor(app::Color::fromRgb((int)numField(obj, "red", 0),
-                                             (int)numField(obj, "green", 0),
-                                             (int)numField(obj, "blue", 0), alpha));
+    int alpha = hasField(obj, "alpha") ? (int)numField(obj, "alpha", 255)
+                : hasField(obj, "a")    ? (int)numField(obj, "a", 255)
+                                        : 255;
+    // aseprite scripts use short {r,g,b,a} keys alongside the long forms.
+    if (hasField(obj, "red") || hasField(obj, "green") || hasField(obj, "blue") ||
+        hasField(obj, "r") || hasField(obj, "g") || hasField(obj, "b")) {
+      auto chan = [&obj](const char* full, const char* shortk) {
+        return (int)(hasField(obj, full) ? numField(obj, full, 0)
+                                         : numField(obj, shortk, 0));
+      };
+      return CompatColor(app::Color::fromRgb(chan("red", "r"), chan("green", "g"),
+                                             chan("blue", "b"), alpha));
+    }
     if (hasField(obj, "gray"))
       return CompatColor(
           app::Color::fromGray((int)numField(obj, "gray", 0), alpha));

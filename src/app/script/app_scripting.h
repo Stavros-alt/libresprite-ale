@@ -63,6 +63,10 @@ namespace app {
     // no script token is active ("" if none).
     static std::string getFileName();
 
+    // language of the executing script env, empty when no script runs.
+    // frame numbering differs per language.
+    static std::string currentLanguage();
+
     // Critical-section counter (app.critical): while it is > 0 the env is
     // not torn down by a re-run. enterCritical() increments the running
     // script's counter and returns the file to pass to leaveCritical()

@@ -31,7 +31,7 @@ public:
     };
 
     clazz.addGetter("sprite") = [](doc::Document&) -> JSON::Value {
-      return JSON::makeNative(std::make_shared<script_api::SpriteSite>());
+      return JSON::makeNative(script_api::sharedSpriteSite());
     };
 
     clazz.addMethod("close") = [](doc::Document& doc) -> JSON::Value {

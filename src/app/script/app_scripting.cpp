@@ -885,6 +885,11 @@ namespace app {
     return envs.find(key);
   }
 
+  std::string AppScripting::currentLanguage() {
+    auto it = envForCurrentToken();
+    return it == envs.end() ? std::string{} : it->second.language;
+  }
+
   std::string AppScripting::enterTransaction() {
     auto it = envForCurrentToken();
     if (it == envs.end())

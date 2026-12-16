@@ -20,6 +20,7 @@
 #include "base/base64.h"
 #include "doc/cel.h"
 #include "doc/image.h"
+#include "doc/palette.h"
 #include "gfx/point.h"
 #include "gfx/rect.h"
 #include "gfx/region.h"
@@ -177,6 +178,152 @@ public:
         return JSON::makeNative(std::make_shared<gfx::Rect>(gfx::Rect(0, 0, 0, 0)));
       return JSON::makeNative(
           std::make_shared<gfx::Rect>(gfx::Rect(x0, y0, x1 - x0 + 1, y1 - y0 + 1)));
+    };
+
+    clazz.addMethod("isEmpty") = [](ImageSite& site) -> JSON::Value {
+      auto& img = resolveImage(site);
+      for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+          doc::color_t p = img.getPixel(x, y);
+          bool empty = (img.pixelFormat() == doc::IMAGE_INDEXED) ? (p == 0)
+                       : (img.pixelFormat() == doc::IMAGE_GRAYSCALE)
+                         ? (doc::graya_getv(p) == 0 && doc::graya_geta(p) == 0)
+                         : (doc::rgba_geta(p) == 0);
+          if (!empty)
+            return false;
+        }
+      }
+      return true;
+    };
+
+    clazz.addGetter("spec") = [](ImageSite& site) -> JSON::Value {
+      auto& img = resolveImage(site);
+      JSON::Value spec;
+      auto& o = spec.object();
+      o["width"] = (double)img.width();
+      o["height"] = (double)img.height();
+      o["colorMode"] = (double)img.pixelFormat();
+      o["transparentColor"] = site.cel() ? (double)site.cel()->sprite()->transparentColor() : 0.0;
+      return spec;
+    };
+
+    // frame number follows the script language numbering,
+    // like cel() and newCel().
+    clazz.addMethod("drawSprite") = [](ImageSite& site, JSON::Value& spriteVal,
+                                        JSON::Value& frameVal) -> JSON::Value {
+      auto& img = resolveImage(site);
+      (void)spriteVal; // SpriteSite is a stateless proxy for the active sprite.
+      auto* ctx = app::UIContext::instance();
+      auto* doc = ctx ? ctx->activeDocument() : nullptr;
+      doc::Sprite* spr = doc ? doc->sprite() : nullptr;
+      if (!spr)
+        throw std::runtime_error{"drawSprite: no active sprite"};
+      int frame = frameVal.isNumber() ? frameFromScript(frameVal.number()) : 0;
+      frame = std::clamp(frame, 0, std::max(0, (int)spr->totalFrames() - 1));
+      auto fr = (doc::frame_t)frame;
+      auto* pal = spr->palette(fr);
+      auto toRgba = [spr, pal](doc::Image* src, int x, int y) -> doc::color_t {
+        doc::color_t p = src->getPixel(x, y);
+        switch (src->pixelFormat()) {
+        case doc::IMAGE_GRAYSCALE: {
+          int v = doc::graya_getv(p);
+          return doc::rgba(v, v, v, doc::graya_geta(p));
+        }
+        case doc::IMAGE_INDEXED:
+          if (p == spr->transparentColor())
+            return doc::rgba(0, 0, 0, 0);
+          return pal ? pal->entry((int)p) : doc::rgba(0, 0, 0, 0);
+        case doc::IMAGE_BITMAP:
+          return p ? doc::rgba(255, 255, 255, 255) : doc::rgba(0, 0, 0, 0);
+        default:
+          return p;
+        }
+      };
+      auto fromRgba = [pal](doc::color_t c, doc::PixelFormat f) -> doc::color_t {
+        switch (f) {
+        case doc::IMAGE_GRAYSCALE: {
+          int v = (doc::rgba_getr(c) + doc::rgba_getg(c) + doc::rgba_getb(c)) / 3;
+          return doc::graya(v, doc::rgba_geta(c));
+        }
+        case doc::IMAGE_BITMAP:
+          return doc::rgba_geta(c) > 0 ? 1 : 0;
+        case doc::IMAGE_INDEXED: {
+          if (!pal)
+            return 0;
+          int r = doc::rgba_getr(c), g = doc::rgba_getg(c), b = doc::rgba_getb(c);
+          int best = 0, bestd = 1 << 30;
+          for (int i = 0; i < pal->size(); ++i) {
+            doc::color_t e = pal->entry(i);
+            int dr = doc::rgba_getr(e) - r, dg = doc::rgba_getg(e) - g, db = doc::rgba_getb(e) - b;
+            int d = dr * dr + dg * dg + db * db;
+            if (d < bestd) { bestd = d; best = i; }
+          }
+          return (doc::color_t)best;
+        }
+        default:
+          return c;
+        }
+      };
+      // cel backed images composite into a temp, then land in one undo step.
+      auto dstCel = site.cel();
+      std::shared_ptr<doc::Image> temp;
+      doc::Image* work = &img;
+      if (dstCel) {
+        temp.reset(doc::Image::createCopy(&img));
+        work = temp.get();
+      }
+      int offX = dstCel ? dstCel->x() : 0;
+      int offY = dstCel ? dstCel->y() : 0;
+      for (doc::LayerIndex li(0); li < spr->countLayers(); ++li) {
+        auto* layer = spr->indexToLayer(li);
+        if (!layer || !layer->isImage() || !layer->isVisible())
+          continue;
+        auto cel = static_cast<doc::LayerImage*>(layer)->cel(fr);
+        if (!cel || !cel->image())
+          continue;
+        doc::Image* src = cel->image();
+        int opacity = cel->opacity();
+        for (int y = 0; y < src->height(); ++y) {
+          for (int x = 0; x < src->width(); ++x) {
+            int dx = cel->x() + x - offX;
+            int dy = cel->y() + y - offY;
+            if ((unsigned)dx >= (unsigned)work->width() || (unsigned)dy >= (unsigned)work->height())
+              continue;
+            doc::color_t spx = toRgba(src, x, y);
+            int sa = doc::rgba_geta(spx) * opacity / 255;
+            if (sa <= 0)
+              continue;
+            if (sa >= 255) {
+              work->putPixel(dx, dy, fromRgba(spx, work->pixelFormat()));
+              continue;
+            }
+            doc::color_t dpx = toRgba(work, dx, dy);
+            int da = doc::rgba_geta(dpx);
+            int outA = sa + da * (255 - sa) / 255;
+            if (outA <= 0)
+              continue;
+            auto blend = [sa, da, outA](int s, int d) {
+              return (s * sa + d * da * (255 - sa) / 255) / outA;
+            };
+            doc::color_t out = doc::rgba(blend(doc::rgba_getr(spx), doc::rgba_getr(dpx)),
+                                         blend(doc::rgba_getg(spx), doc::rgba_getg(dpx)),
+                                         blend(doc::rgba_getb(spx), doc::rgba_getb(dpx)), outA);
+            work->putPixel(dx, dy, fromRgba(out, work->pixelFormat()));
+          }
+        }
+      }
+      if (temp) {
+        auto cel = imageCel(site);
+        ImageWriteTx tx(cel);
+        tx.tx().execute(new app::cmd::CopyRegion(&img, temp.get(),
+          gfx::Region(img.bounds()), gfx::Point(0, 0)));
+        tx.commit();
+        tx.document()->notifySpritePixelsModified(
+          cel->sprite(),
+          gfx::Region(gfx::Rect(cel->x(), cel->y(), img.width(), img.height())),
+          cel->frame());
+      }
+      return {};
     };
 
     clazz.addMethod("clone") = [](ImageSite& site) -> JSON::Value {

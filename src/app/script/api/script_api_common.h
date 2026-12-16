@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 
 #include "app/color.h"
@@ -35,9 +36,27 @@
 
 namespace script_api {
 
+  // lua scripts use aseprite frame numbers (1-based); js keeps the
+  // delta convention (0-based). convert at the api boundary only.
+  inline bool luaFrameNumbers() {
+    return app::AppScripting::currentLanguage() == "lua";
+  }
+  inline int frameFromScript(double v) {
+    int f = (int)v;
+    return luaFrameNumbers() ? f - 1 : f;
+  }
+  inline double frameToScript(int f) {
+    return (double)(luaFrameNumbers() ? f + 1 : f);
+  }
+
   // Stateless marker "sites" for proxy classes whose methods re-resolve the
   // active document on every access (instead of capturing a snapshot).
   struct SpriteSite {};
+  // one shared instance so layer.parent == layer.sprite comparisons hold.
+  inline std::shared_ptr<SpriteSite> sharedSpriteSite() {
+    static std::shared_ptr<SpriteSite> site = std::make_shared<SpriteSite>();
+    return site;
+  }
   // null mask = live document mask; set = detached Selection() working copy.
   struct SelectionSite {
     std::shared_ptr<doc::Mask> mask;
@@ -116,8 +135,16 @@ namespace script_api {
   inline std::shared_ptr<CelHandle> wrapCel(doc::Cel* cel) {
     return std::make_shared<CelHandle>(CelHandle{cel->id()});
   }
+  // one handle per layer id so repeated wraps yield the same script
+  // object and == compares by identity; weak so dead layers fade out.
   inline std::shared_ptr<LayerHandle> wrapLayer(doc::Layer* layer) {
-    return std::make_shared<LayerHandle>(LayerHandle{layer->id()});
+    static std::map<doc::ObjectId, std::weak_ptr<LayerHandle>> cache;
+    auto& slot = cache[layer->id()];
+    if (auto live = slot.lock())
+      return live;
+    auto handle = std::make_shared<LayerHandle>(LayerHandle{layer->id()});
+    slot = handle;
+    return handle;
   }
 
   // wrap a raw pointer in a shared_ptr with an empty deleter;

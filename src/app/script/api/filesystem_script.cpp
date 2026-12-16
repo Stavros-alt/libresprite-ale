@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -413,6 +414,23 @@ public:
 #else
       return JSON::Value{base::get_temp_path()};
 #endif
+    };
+
+    // sync helpers for the lua app.fs surface.
+    addFunction("__userConfigPath") = []() -> JSON::Value {
+      const char* xdg = std::getenv("XDG_CONFIG_HOME");
+      if (xdg && *xdg)
+        return JSON::Value{std::string{xdg} + "/libresprite"};
+      const char* home = std::getenv("HOME");
+      if (home && *home)
+        return JSON::Value{std::string{home} + "/.config/libresprite"};
+      return JSON::Value{std::string{}};
+    };
+
+    addFunction("__makeAllDirectories") = [](const std::string& path) -> JSON::Value {
+      std::error_code ec;
+      std::filesystem::create_directories(path, ec);
+      return JSON::Value{!ec};
     };
   }
 

@@ -56,8 +56,7 @@ public:
     using namespace script_api;
     auto& clazz = addClass<void, SpriteSite>("Sprite");
     clazz.setConstructor() = []() -> std::shared_ptr<SpriteSite> {
-      static std::shared_ptr<SpriteSite> site = std::make_shared<SpriteSite>();
-      return site;
+      return sharedSpriteSite();
     };
 
     clazz.addGetter("layerCount") = [](SpriteSite&) -> JSON::Value {
@@ -94,6 +93,32 @@ public:
 
     clazz.addGetter("colorMode") = [](SpriteSite&) -> JSON::Value {
       return (double)activeSprite()->pixelFormat();
+    };
+
+    // top level layers (groups included; children hang off layer.layers).
+    clazz.addGetter("layers") = [](SpriteSite&) -> JSON::Value {
+      JSON::Value arr;
+      auto& a = arr.array();
+      for (auto* layer : activeSprite()->folder()->getLayersList())
+        a.push_back(JSON::makeNative(wrapLayer(layer)));
+      return arr;
+    };
+
+    // plain frame descriptors with frameNumber in script language numbering.
+    clazz.addGetter("frames") = [](SpriteSite&) -> JSON::Value {
+      JSON::Value arr;
+      auto& a = arr.array();
+      int total = (int)activeSprite()->totalFrames();
+      for (int i = 0; i < total; ++i) {
+        JSON::Value frame;
+        frame.object()["frameNumber"] = frameToScript(i);
+        a.push_back(frame);
+      }
+      return arr;
+    };
+
+    clazz.addGetter("transparentColor") = [](SpriteSite&) -> JSON::Value {
+      return (double)activeSprite()->transparentColor();
     };
 
     clazz.addGetter("selection") = [](SpriteSite&) -> JSON::Value {
@@ -176,6 +201,11 @@ public:
 
     clazz.addGetter("bounds") = [](SpriteSite&) -> JSON::Value {
       auto* spr = activeSprite();
+      // lua follows aseprite: sprite.bounds is always the sprite rect.
+      // js keeps the content union meaning.
+      if (luaFrameNumbers())
+        return JSON::makeNative(
+            std::make_shared<gfx::Rect>(gfx::Rect(0, 0, spr->width(), spr->height())));
       gfx::Rect bounds(0, 0, 0, 0);
       bool first = true;
       for (doc::LayerIndex i(0); i < spr->countLayers(); ++i) {
@@ -212,9 +242,34 @@ public:
       return JSON::makeNative(wrapLayer(layer));
     };
 
-    clazz.addMethod("newCel") = [](SpriteSite&, JSON::Value& layerVal, double frame,
+    // appends one empty frame at the end (aseprite newEmptyFrame).
+    clazz.addMethod("newEmptyFrame") = [](SpriteSite&) -> JSON::Value {
+      auto* spr = activeSprite();
+      auto* doc = activeDocument();
+      DocumentTx tx(doc);
+      doc->getApi(*tx.tx).addEmptyFrame(spr, (doc::frame_t)spr->totalFrames());
+      tx.commit();
+      JSON::Value frame;
+      frame.object()["frameNumber"] = frameToScript((int)spr->totalFrames() - 1);
+      return frame;
+    };
+
+    // frame arg: a frame number or a Frame descriptor object.
+    clazz.addMethod("newCel") = [](SpriteSite&, JSON::Value& layerVal, JSON::Value& frameArg,
                                     JSON::Value& imageVal, JSON::Value& posVal) -> JSON::Value {
       auto* doc = activeDocument();
+      double frameNum = 0;
+      if (frameArg.isNumber()) {
+        frameNum = frameArg.number();
+      }
+      else if (frameArg.isObject()) {
+        auto it = frameArg.object().find("frameNumber");
+        if (it != frameArg.object().end() && it->second.isNumber())
+          frameNum = it->second.number();
+      }
+      int frame = frameFromScript(frameNum);
+      if (frame < 0 || frame >= (int)activeSprite()->totalFrames())
+        throw std::runtime_error{"newCel: frame out of range"};
       if (!layerVal.isNative())
         throw std::runtime_error{"newCel: layer expected"};
       auto& [layerPtr, layerType] = layerVal.native();

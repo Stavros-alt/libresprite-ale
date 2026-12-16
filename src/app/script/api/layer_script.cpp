@@ -44,6 +44,23 @@ public:
     clazz.addGetter("isImage") = [](script_api::LayerHandle& h) -> JSON::Value {
       return script_api::resolveLayer(h)->isImage();
     };
+    clazz.addGetter("isGroup") = [](script_api::LayerHandle& h) -> JSON::Value {
+      return script_api::resolveLayer(h)->isFolder();
+    };
+    // children of a group folder (empty array for image layers).
+    clazz.addGetter("layers") = [](script_api::LayerHandle& h) -> JSON::Value {
+      JSON::Value arr;
+      auto& a = arr.array();
+      auto* layer = script_api::resolveLayer(h);
+      if (layer->isFolder()) {
+        for (auto* child : static_cast<doc::LayerFolder*>(layer)->getLayersList())
+          a.push_back(JSON::makeNative(script_api::wrapLayer(child)));
+      }
+      return arr;
+    };
+    clazz.addGetter("sprite") = [](script_api::LayerHandle&) -> JSON::Value {
+      return JSON::makeNative(script_api::sharedSpriteSite());
+    };
     clazz.addGetter("isBackground") = [](script_api::LayerHandle& h) -> JSON::Value {
       return script_api::resolveLayer(h)->isBackground();
     };
@@ -86,7 +103,10 @@ public:
       doc::Layer* layer = script_api::resolveLayer(h);
       if (!layer->isImage())
         return JSON::Value{JSON::Special::Null};
-      auto cel = static_cast<doc::LayerImage*>(layer)->cel((doc::frame_t)i);
+      int frame = script_api::frameFromScript(i);
+      if (frame < 0)
+        return JSON::Value{JSON::Special::Null};
+      auto cel = static_cast<doc::LayerImage*>(layer)->cel((doc::frame_t)frame);
       if (!cel)
         return JSON::Value{JSON::Special::Null};
       return JSON::makeNative(script_api::wrapCel(cel.get()));
@@ -98,7 +118,7 @@ public:
       doc::Layer* layer = script_api::resolveLayer(h);
       if (!layer->isImage())
         throw std::runtime_error{"createCel: not an image layer"};
-      auto frame = static_cast<doc::frame_t>(i);
+      auto frame = static_cast<doc::frame_t>(script_api::frameFromScript(i));
       auto* li = static_cast<doc::LayerImage*>(layer);
       auto* sprite = li->sprite();
       if (frame < 0 || frame >= sprite->totalFrames())
@@ -128,10 +148,10 @@ public:
       int i = 0;
       for (doc::Layer* sibling : parent->getLayersList()) {
         if (sibling == layer)
-          return (double)i;
+          return script_api::frameToScript(i);
         ++i;
       }
-      return 0.0;
+      return script_api::frameToScript(0);
     };
     clazz.addSetter("stackIndex") = [](script_api::LayerHandle& h, JSON::Value& v) {
       doc::Layer* live = script_api::resolveLayer(h);
@@ -141,7 +161,8 @@ public:
       std::vector<doc::Layer*> siblings(parent->getLayersList().begin(),
                                          parent->getLayersList().end());
       siblings.erase(std::remove(siblings.begin(), siblings.end(), live), siblings.end());
-      int i = std::clamp((int)v.number(), 0, (int)siblings.size());
+      int want = script_api::frameFromScript(v.number());
+      int i = std::clamp(want, 0, (int)siblings.size());
       auto* doc = static_cast<app::Document*>(live->sprite()->document());
       script_api::DocumentTx tx(doc);
       auto api = doc->getApi(*tx.tx);
@@ -157,9 +178,13 @@ public:
     };
 
     clazz.addGetter("parent") = [](script_api::LayerHandle& h) -> JSON::Value {
-      doc::LayerFolder* parent = script_api::resolveLayer(h)->parent();
+      auto* layer = script_api::resolveLayer(h);
+      doc::LayerFolder* parent = layer->parent();
       if (!parent)
         return JSON::Value{JSON::Special::Null};
+      // lua follows aseprite: a top-level layer's parent is the sprite.
+      if (script_api::luaFrameNumbers() && parent == layer->sprite()->folder())
+        return JSON::makeNative(script_api::sharedSpriteSite());
       return JSON::makeNative(script_api::wrapLayer(static_cast<doc::Layer*>(parent)));
     };
     clazz.addSetter("parent") = [](script_api::LayerHandle& h, JSON::Value& v) {
@@ -167,10 +192,16 @@ public:
         return; // nil (top level) or unknown: do nothing.
       doc::Layer* live = script_api::resolveLayer(h);
       auto& [ptr, type] = v.native();
-      auto* folder = (ptr && type == typeid(script_api::LayerHandle))
-                         ? dynamic_cast<doc::LayerFolder*>(script_api::resolveLayer(
-                               *static_cast<script_api::LayerHandle*>(ptr.get())))
-                         : nullptr;
+      doc::LayerFolder* folder = nullptr;
+      if (ptr && type == typeid(script_api::SpriteSite)) {
+        // assigning the sprite moves the layer to the top level (lua).
+        if (script_api::luaFrameNumbers())
+          folder = live->sprite()->folder();
+      }
+      else if (ptr && type == typeid(script_api::LayerHandle)) {
+        folder = dynamic_cast<doc::LayerFolder*>(script_api::resolveLayer(
+            *static_cast<script_api::LayerHandle*>(ptr.get())));
+      }
       if (folder)
         folder = static_cast<doc::LayerFolder*>(
             script_api::findLiveLayer(live->sprite(), folder));
