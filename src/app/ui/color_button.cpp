@@ -151,7 +151,7 @@ void ColorButton::onSizeHint(SizeHintEvent& ev)
 {
   gfx::Rect box;
   getTextIconInfo(&box);
-  box.w = 64*guiscale();
+  box.w = 44*guiscale();
 
   ev.setSizeHint(box.w + border().width(),
                  box.h + border().height());

@@ -1474,8 +1474,28 @@ void SkinTheme::paintEntry(PaintEvent& ev)
   if (auto font = widget->font())
       g->setFont(font);
 
+  int underscored_x = 0, underscored_w = -1;
+  gfx::Color underscoreColor;
   for (c=scroll; c<textlen; ++c, ++utf8_it) {
     ch = password ? '*': *utf8_it;
+
+    // mnemonic marker from i18n text: skip the marker, underline the next char
+    bool mnemonic = false;
+    if (!password && ch == '&') {
+      auto next = utf8_it; ++next;
+      if (next != base::utf8_const_iterator(textString.end())) {
+        if (*next == '&') {
+          ++utf8_it; ++c; // escaped ampersand: draw one literally
+        }
+        else {
+          ++utf8_it; ++c;
+          if (c >= textlen)
+            break;
+          ch = *utf8_it;
+          mnemonic = true;
+        }
+      }
+    }
 
     // Normal text
     bg = ColorNone;
@@ -1502,12 +1522,21 @@ void SkinTheme::paintEntry(PaintEvent& ev)
 
     caret_x = x;
     g->drawChar(ch, fg, bg, x, y);
+    if (mnemonic) {
+      underscored_x = caret_x;
+      underscored_w = w;
+      underscoreColor = fg;
+    }
     x += w;
 
     // Caret
     if ((c == caret) && (state) && (widget->hasFocus()))
       drawEntryCaret(g, widget, caret_x, y);
   }
+
+  if (underscored_w > 0)
+    g->fillRect(underscoreColor,
+                gfx::Rect(underscored_x, y + widget->textHeight(), underscored_w, guiscale()));
 
   // Draw suffix if there is enough space
   if (!widget->getSuffix().empty()) {
@@ -1957,8 +1986,28 @@ void SkinTheme::paintComboBoxEntry(ui::PaintEvent& ev)
   if (scroll < textlen)
     utf8_it += scroll;
 
+  int underscored_x = 0, underscored_w = -1;
+  gfx::Color underscoreColor;
   for (c=scroll; c<textlen; ++c, ++utf8_it) {
     ch = password ? '*': *utf8_it;
+
+    // mnemonic marker from i18n text: skip the marker, underline the next char
+    bool mnemonic = false;
+    if (!password && ch == '&') {
+      auto next = utf8_it; ++next;
+      if (next != base::utf8_const_iterator(textString.end())) {
+        if (*next == '&') {
+          ++utf8_it; ++c; // escaped ampersand: draw one literally
+        }
+        else {
+          ++utf8_it; ++c;
+          if (c >= textlen)
+            break;
+          ch = *utf8_it;
+          mnemonic = true;
+        }
+      }
+    }
 
     // Normal text
     bg = ColorNone;
@@ -1985,12 +2034,21 @@ void SkinTheme::paintComboBoxEntry(ui::PaintEvent& ev)
 
     caret_x = x;
     g->drawChar(ch, fg, bg, x, y);
+    if (mnemonic) {
+      underscored_x = caret_x;
+      underscored_w = w;
+      underscoreColor = fg;
+    }
     x += w;
 
     // Caret
     if ((c == caret) && (state) && (widget->hasFocus()))
       drawEntryCaret(g, widget, caret_x, y);
   }
+
+  if (underscored_w > 0)
+    g->fillRect(underscoreColor,
+                gfx::Rect(underscored_x, y + widget->textHeight(), underscored_w, guiscale()));
 
   // Draw the caret if it is next of the last character
   if ((c == caret) && (state) &&
@@ -2162,8 +2220,10 @@ void SkinTheme::paintWindow(PaintEvent& ev)
             }
           }
           if (firstRow >= 0) {
-            titleY = pos.y + firstRow;
-            titleHeight = MAX(titleHeight, lastRow - firstRow + 1);
+            // shrink from the top: text centers 1px lower (aseprite
+            // glyphs are shorter) without overhanging the band edges.
+            titleY = pos.y + firstRow + guiscale();
+            titleHeight = std::max(1, MAX(titleHeight, lastRow - firstRow + 1) - guiscale());
           }
         }
       }

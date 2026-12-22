@@ -70,6 +70,17 @@ public:
       m_isInline = false;
   }
 
+  // forces the widget onto the previous row (label plus field pairs).
+  void addToCurrentRow(Widget* ui) {
+    if (!ui)
+      return;
+    if (m_children.empty() || m_children.back().empty())
+      m_children.push_back({ui});
+    else
+      m_children.back().push_back(ui);
+    m_isInline = true;
+  }
+
   void build(){
     if (m_grid)
       return;
@@ -92,14 +103,46 @@ public:
 
     for (auto& row : m_children) {
       auto size = row.size();
+      // button clusters get a homogeneous spanning box: equal widths
+      // from the box, immune to column hints shifting with tab content.
+      bool buttonCluster = size >= 2;
+      if (buttonCluster) {
+        for (auto* w : row) {
+          if (!dynamic_cast<ui::Button*>(w)) {
+            buttonCluster = false;
+            break;
+          }
+        }
+      }
+      if (buttonCluster) {
+        auto* box = new ui::Box(ui::HORIZONTAL | ui::HOMOGENEOUS);
+        box->setChildSpacing(8 * ui::guiscale());
+        for (auto* w : row)
+          box->addChild(w);
+        m_grid->addChildInCell(box, (int)maxColumns, 1, ui::HORIZONTAL | ui::TOP);
+        continue;
+      }
       auto span = 1 + (maxColumns - row.size());
       for (size_t i = 0; i < size; ++i) {
-        // sliders get horizontal stretch but keep natural height, since a
-        // tall track and tiny thumb are hard to drag.
-        int align = dynamic_cast<ui::Slider*>(row[i])
-                        ? (ui::HORIZONTAL | ui::EXPANSIVE)
-                        : (ui::HORIZONTAL | ui::VERTICAL);
-        m_grid->addChildInCell(row[i], span, 1, align);
+        int cellSpan = span;
+        // sliders keep natural height: a tall track with a tiny thumb is
+        // hard to drag. buttons stretch wide and keep natural height.
+        int align;
+        if (dynamic_cast<ui::Slider*>(row[i]))
+          align = ui::HORIZONTAL | ui::EXPANSIVE;
+        else if (dynamic_cast<ui::Button*>(row[i]))
+          align = ui::HORIZONTAL | ui::TOP;
+        else if (dynamic_cast<ui::Box*>(row[i]))
+          // box children stretch cross axis, so pin the box or surplus
+          // height balloons buttons inside (tab strips on shorter pages).
+          align = ui::HORIZONTAL | ui::TOP;
+        else if (row[i]->isExpansive())
+          // expansive widgets (lua canvas) keep natural height too, or surplus
+          // height from taller tab pages resizes the canvas per tab.
+          align = ui::HORIZONTAL | ui::TOP;
+        else
+          align = ui::HORIZONTAL | ui::VERTICAL;
+        m_grid->addChildInCell(row[i], cellSpan, 1, align);
         span = 1;
       }
     }
